@@ -1,4 +1,4 @@
-import { SemqliteError } from "../errors.js";
+import { CubeletError } from "../errors.js";
 
 interface Line {
   readonly lineNo: number;
@@ -36,7 +36,7 @@ function preprocessLines(source: string): Line[] {
       continue;
     }
     if (raw.includes("\t") && /^\s*\t/.test(raw)) {
-      throw new SemqliteError(
+      throw new CubeletError(
         "YAML_INVALID",
         `Line ${lineNo}: tabs are not allowed for YAML indentation`,
         { lineNo },
@@ -104,7 +104,7 @@ function splitFlowItems(inner: string, lineNo: number): string[] {
     }
   }
   if (inSingle || inDouble || depth !== 0) {
-    throw new SemqliteError(
+    throw new CubeletError(
       "YAML_INVALID",
       `Line ${lineNo}: unterminated quote or bracket in flow collection`,
       { lineNo },
@@ -125,7 +125,7 @@ function parseScalarOrFlow(raw: string, lineNo: number): unknown {
     try {
       return JSON.parse(s);
     } catch {
-      throw new SemqliteError(
+      throw new CubeletError(
         "YAML_INVALID",
         `Line ${lineNo}: invalid double-quoted string`,
         { lineNo },
@@ -151,7 +151,7 @@ function parseScalarOrFlow(raw: string, lineNo: number): unknown {
     for (const entry of splitFlowItems(inner, lineNo)) {
       const colon = findUnquotedColon(entry);
       if (colon === -1) {
-        throw new SemqliteError(
+        throw new CubeletError(
           "YAML_INVALID",
           `Line ${lineNo}: invalid flow map entry "${entry}"`,
           { lineNo },
@@ -196,7 +196,7 @@ export function parseYaml(source: string): unknown {
       const line = lines[idx]!;
       if (line.indent < seqIndent) break;
       if (line.indent > seqIndent) {
-        throw new SemqliteError(
+        throw new CubeletError(
           "YAML_INVALID",
           `Line ${line.lineNo}: unexpected indentation in sequence`,
           { lineNo: line.lineNo },
@@ -254,7 +254,7 @@ export function parseYaml(source: string): unknown {
       const line = lines[idx]!;
       if (line.indent < mapIndent) break;
       if (line.indent > mapIndent) {
-        throw new SemqliteError(
+        throw new CubeletError(
           "YAML_INVALID",
           `Line ${line.lineNo}: unexpected indentation in mapping`,
           { lineNo: line.lineNo },
@@ -264,7 +264,7 @@ export function parseYaml(source: string): unknown {
 
       const colon = findUnquotedColon(line.content);
       if (colon === -1) {
-        throw new SemqliteError(
+        throw new CubeletError(
           "YAML_INVALID",
           `Line ${line.lineNo}: expected "key: value" mapping entry`,
           { lineNo: line.lineNo },
@@ -309,7 +309,7 @@ export function parseYaml(source: string): unknown {
   const root = parseBlock(lines[0]!.indent);
   if (idx < lines.length) {
     const leftover = lines[idx]!;
-    throw new SemqliteError(
+    throw new CubeletError(
       "YAML_INVALID",
       `Line ${leftover.lineNo}: unexpected trailing content`,
       { lineNo: leftover.lineNo },

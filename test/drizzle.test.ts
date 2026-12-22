@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { bunSqliteDriver } from "../src/drivers/index.ts";
 import { fromDrizzleTable } from "../src/drizzle/index.ts";
-import { createEngine, defineSchema, SemqliteError } from "../src/index.ts";
+import { createEngine, defineSchema, CubeletError } from "../src/index.ts";
 
 /**
  * Matches the exact runtime Symbol shape emitted by `drizzle-orm/sqlite-core`
@@ -29,7 +29,7 @@ function makeDrizzleLikeTable(
   };
 }
 
-describe("semqlite/drizzle interop", () => {
+describe("cubelet/drizzle interop", () => {
   test("infers dimensions, enums, timestamps, and PK from a Drizzle sqliteTable", async () => {
     const invoicesTable = makeDrizzleLikeTable("invoices", {
       id: { name: "id", dataType: "number", columnType: "SQLiteInteger", primary: true },
@@ -109,6 +109,6 @@ describe("semqlite/drizzle interop", () => {
   });
 
   test("rejects non-Drizzle objects with DRIZZLE_INVALID", () => {
-    expect(() => fromDrizzleTable({} as never)).toThrow(SemqliteError);
+    expect(() => fromDrizzleTable({} as never)).toThrow(CubeletError);
   });
 });
