@@ -1,4 +1,4 @@
-import { SemqliteError } from "../errors.js";
+import { CubeletError } from "../errors.js";
 import { loadSchema, type LoadSchemaOptions } from "../schema/ir.js";
 import type { SemanticSchema } from "../types.js";
 import { parseYaml } from "./parser.js";
@@ -15,7 +15,7 @@ export function parseYamlSchema<TCtx = Record<string, unknown>>(
 ): SemanticSchema<TCtx> {
   const raw = parseYaml(yamlSource);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new SemqliteError(
+    throw new CubeletError(
       "YAML_INVALID",
       "YAML semantic schema root must be a mapping object",
     );

@@ -129,7 +129,7 @@ describe("fan-out prevention, D1 ceilings, and tenant RLS", () => {
       .get() as { rev: number };
     expect(naive.rev).toBe(40000); // 3 * 10000 + 2 * 5000 = 40000 (inflated!)
 
-    // Now execute via semqlite:
+    // Now execute via cubelet:
     const engine = createEngine({ schema, executor: bunSqliteDriver(db) });
     const res = await engine.query(
       {

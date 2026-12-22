@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { bunSqliteDriver } from "../src/drivers/index.ts";
-import { createEngine, SemqliteError } from "../src/index.ts";
+import { createEngine, CubeletError } from "../src/index.ts";
 import { parseYaml, parseYamlSchema } from "../src/yaml/index.ts";
 
 const SAMPLE_YAML = `
-# Canonical Semqlite YAML schema
+# Canonical Cubelet YAML schema
 version: 1
 models:
   customers:
@@ -61,7 +61,7 @@ models:
         value: paid
 `;
 
-describe("semqlite/yaml zero-dependency YAML loader", () => {
+describe("cubelet/yaml zero-dependency YAML loader", () => {
   test("parses multi-model YAML into canonical IR and executes against bun:sqlite", async () => {
     const schema = parseYamlSchema(SAMPLE_YAML);
     expect(schema.ir.models.customers?.description).toBe(
@@ -111,6 +111,6 @@ describe("semqlite/yaml zero-dependency YAML loader", () => {
       value: "hash # inside",
     });
 
-    expect(() => parseYaml("models:\n\tbad: 1")).toThrow(SemqliteError);
+    expect(() => parseYaml("models:\n\tbad: 1")).toThrow(CubeletError);
   });
 });

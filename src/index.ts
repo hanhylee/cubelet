@@ -50,8 +50,8 @@ export {
   PolicyError,
   QueryError,
   SchemaError,
-  SemqliteError,
-  type SemqliteErrorCode,
+  CubeletError,
+  type CubeletErrorCode,
 } from "./errors.js";
 
 export {

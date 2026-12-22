@@ -149,7 +149,7 @@ export interface SchemaIR {
   readonly models: Readonly<Record<string, ModelIR>>;
 }
 
-export const ALLOW_ALL_POLICY: unique symbol = Symbol("semqlite.allowAllPolicy");
+export const ALLOW_ALL_POLICY: unique symbol = Symbol("cubelet.allowAllPolicy");
 
 export type PolicyResult =
   | FilterClause

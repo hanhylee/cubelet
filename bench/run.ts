@@ -325,7 +325,7 @@ const naiveTotalRev = naiveRows.reduce((acc, r) => acc + (r.revenue ?? 0), 0);
 // Unindexed execution
 results.push(
   measure(
-    "exec (no idx): semqlite join + month",
+    "exec (no idx): cubelet join + month",
     "exec_unindexed",
     150,
     () => {
@@ -336,7 +336,7 @@ results.push(
 );
 results.push(
   measure(
-    "exec (no idx): semqlite CTE fan-out",
+    "exec (no idx): cubelet CTE fan-out",
     "exec_unindexed",
     80,
     () => {
@@ -362,7 +362,7 @@ results.push(
 );
 results.push(
   measure(
-    "exec (indexed): semqlite compiled + run",
+    "exec (indexed): cubelet compiled + run",
     "exec_indexed",
     300,
     () => {
@@ -385,7 +385,7 @@ results.push(
 );
 results.push(
   measure(
-    "exec (indexed): semqlite CTE (exact rev)",
+    "exec (indexed): cubelet CTE (exact rev)",
     "exec_fanout",
     150,
     () => {
@@ -452,7 +452,7 @@ const output = {
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify(output, null, 2));
 } else {
-  console.log(`\nsemqlite Benchmark — ${output.dataset.runtime}`);
+  console.log(`\ncubelet Benchmark — ${output.dataset.runtime}`);
   console.log(
     `Dataset: ${output.dataset.customers.toLocaleString()} customers · ${output.dataset.orders.toLocaleString()} orders · ${output.dataset.order_items.toLocaleString()} order_items (${output.dataset.tenants} orgs)\n`,
   );
@@ -474,7 +474,7 @@ if (process.argv.includes("--json")) {
     );
   }
   console.log(
-    `\nFan-out accuracy: semqlite=${exactTotalRev} vs naive JOIN=${naiveTotalRev} (${output.accuracy.inflationFactor}x inflation prevented)`,
+    `\nFan-out accuracy: cubelet=${exactTotalRev} vs naive JOIN=${naiveTotalRev} (${output.accuracy.inflationFactor}x inflation prevented)`,
   );
   console.log(
     `Agent catalog: ${output.catalogFootprint.catalogBytes} bytes (~${output.catalogFootprint.estimatedCatalogTokens} tokens) · MCP 3-tool schema: ${output.catalogFootprint.mcpToolsBytes} bytes (~${output.catalogFootprint.estimatedMcpTokens} tokens)\n`,

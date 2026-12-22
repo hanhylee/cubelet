@@ -1,4 +1,4 @@
-import { SemqliteError } from "../errors.js";
+import { CubeletError } from "../errors.js";
 import { defineModel, type TypedModel } from "../schema/builder.js";
 import type {
   DimensionIR,
@@ -75,7 +75,7 @@ function inferDimensionFromDrizzleColumn(col: DrizzleColumnLike): {
 }
 
 /**
- * Converts a Drizzle `sqliteTable(...)` definition into a validated Semqlite
+ * Converts a Drizzle `sqliteTable(...)` definition into a validated Cubelet
  * model without importing `drizzle-orm` at runtime.
  */
 export function fromDrizzleTable<TCtx = Record<string, unknown>>(
@@ -89,7 +89,7 @@ export function fromDrizzleTable<TCtx = Record<string, unknown>>(
   TCtx
 > {
   if (!table || typeof table !== "object") {
-    throw new SemqliteError(
+    throw new CubeletError(
       "DRIZZLE_INVALID",
       "fromDrizzleTable() expects a Drizzle sqliteTable object",
     );
@@ -100,13 +100,13 @@ export function fromDrizzleTable<TCtx = Record<string, unknown>>(
   const rawColumns = record[DRIZZLE_COLUMNS_SYM];
 
   if (typeof tableName !== "string" || !tableName) {
-    throw new SemqliteError(
+    throw new CubeletError(
       "DRIZZLE_INVALID",
       'Object is missing Drizzle table name metadata (Symbol.for("drizzle:Name"))',
     );
   }
   if (!rawColumns || typeof rawColumns !== "object") {
-    throw new SemqliteError(
+    throw new CubeletError(
       "DRIZZLE_INVALID",
       'Object is missing Drizzle column metadata (Symbol.for("drizzle:Columns"))',
     );
@@ -139,7 +139,7 @@ export function fromDrizzleTable<TCtx = Record<string, unknown>>(
 
   const primaryKey = overrides.primaryKey ?? detectedPk;
   if (!primaryKey) {
-    throw new SemqliteError(
+    throw new CubeletError(
       "DRIZZLE_INVALID",
       `Could not detect a primaryKey on Drizzle table "${tableName}". Pass overrides.primaryKey explicitly.`,
     );
