@@ -106,6 +106,38 @@ const { sql, params, meta } = compileQuery(schema, query, {
 });
 ```
 
+## Benchmarks (`bun run bench`)
+
+Measured locally on Bun 1.4.4 (`bun:sqlite`, 1,000 customers · 10,000 orders · 30,000 order_items · 4 tenants):
+
+| Benchmark | p50 | p95 | Throughput | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| Compile: join + timeGrain + derived | `0.004 ms` | `0.011 ms` | `161k/s` | Pure TS, 0 I/O |
+| Compile: CTE fan-out + 45-item `IN` + RLS | `0.007 ms` | `0.012 ms` | `113k/s` | `json_each(?)` + CTE |
+| Exec (indexed): hand-written SQL baseline | `1.298 ms` | `1.412 ms` | `761/s` | 3 bind params |
+| Exec (indexed): `semqlite` compile + run | `1.299 ms` | `1.416 ms` | `759/s` | `+0.08%` overhead |
+| Exec (indexed): naive `LEFT JOIN` | `2.542 ms` | `2.760 ms` | `390/s` | **3× inflated revenue** |
+| Exec (indexed): `semqlite` CTE fan-out | `3.035 ms` | `3.231 ms` | `327/s` | **Exact revenue + RLS** |
+| Exec (indexed): 45-item `IN (?,?..)` | `0.857 ms` | `0.927 ms` | `1,156/s` | 48 params (48% D1 cap) |
+| Exec (indexed): 45-item `json_each(?)` | `0.883 ms` | `0.960 ms` | `1,120/s` | 4 params (4% D1 cap) |
+
+- **Agent context footprint (3 models):** compact `describe()` catalog = `2,028 B` (~507 tokens); full 3-tool MCP schema = `3,516 B` (~879 tokens).
+
+## Comparison vs. Alternatives (2026-12-22)
+
+Package sizes and direct dependency counts measured from `registry.npmjs.org` (`latest`) and local `dist/` build:
+
+| Tool | Direct Deps | Unpacked Size | Embeds in Workers/D1 | Fan-Out Guard | D1 Ceilings | Built-in MCP Catalog | Best Fit |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`semqlite`** (`1.0.0`) | **0** | **188 KB** (`52 KB` core) | Yes (native) | Pre-agg CTE | Yes (`json_each` + depth/param caps) | Yes | Embedded SQLite/D1/Turso analytics & AI agents |
+| **`@verybigthings/semantic-layer`** (`3.0.1`) | 8 | 4,690 KB | Partial | Manual SQL | No | No | Multi-DB TS code-first SQL generation |
+| **`@malloydata/malloy`** (`0.0.443`) | 10 | 4,271 KB | Partial | Nested queries | No | AST only | Rich Malloy DSL across DuckDB/BigQuery/Postgres |
+| **`@cubejs-backend`** (`1.8.46`) | 25+ | 3,935 KB+ (+ Rust store) | No (server) | Symmetric agg / Cube Store | No | Meta / AI API | Dedicated warehouse BI + heavy pre-agg caching |
+| **`drizzle-orm`** (`0.45.4`) | 0 | 10,272 KB | Yes | No (ORM) | No | No | App CRUD & migrations (pairs via `semqlite/drizzle`) |
+| **`kysely`** (`0.29.10`) | 0 | 1,742 KB | Yes | No (query builder) | No | No | Typed SQL building without semantic metrics |
+
+*Where heavier tools still win:* if you need cross-warehouse BI (Snowflake, BigQuery, Postgres) or materialized Parquet pre-aggregation caching across terabytes, use **Cube** or **Malloy**. `semqlite` is purpose-built for zero-infra SQLite/D1/Turso apps and AI agents.
+
 ## License
 
 MIT

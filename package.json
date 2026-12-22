@@ -45,6 +45,7 @@
   "scripts": {
     "typecheck": "bun check",
     "test": "bun test test/",
+    "bench": "bun run bench/run.ts",
     "build": "bun run scripts/build.ts",
     "verify": "bun run typecheck && bun run test && bun run build"
   },
