@@ -1,0 +1,63 @@
+{
+  "name": "semqlite",
+  "version": "1.0.0",
+  "description": "Zero-dependency TypeScript semantic layer and safe SQLite analytical query compiler for AI agents, dashboards, Bun, Cloudflare D1, better-sqlite3, and LibSQL.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "sqlite",
+    "semantic-layer",
+    "analytics",
+    "cloudflare-d1",
+    "bun-sqlite",
+    "better-sqlite3",
+    "libsql",
+    "turso",
+    "drizzle",
+    "mcp",
+    "ai-agents",
+    "typescript"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./drivers": {
+      "types": "./dist/drivers/index.d.ts",
+      "import": "./dist/drivers/index.js"
+    },
+    "./drizzle": {
+      "types": "./dist/drizzle/index.d.ts",
+      "import": "./dist/drizzle/index.js"
+    },
+    "./yaml": {
+      "types": "./dist/yaml/index.d.ts",
+      "import": "./dist/yaml/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "bun check",
+    "test": "bun test test/",
+    "bench": "bun run bench/run.ts",
+    "build": "bun run scripts/build.ts",
+    "verify": "bun run typecheck && bun run test && bun run build"
+  },
+  "peerDependencies": {
+    "drizzle-orm": ">=0.30.0"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
