@@ -42,7 +42,7 @@ export {
   type SqlPrimitive,
   type TimeGrain,
   type TimeStorage,
-} from "./types.ts";
+} from "./types.js";
 
 export {
   BudgetError,
@@ -52,7 +52,7 @@ export {
   SchemaError,
   SemqliteError,
   type SemqliteErrorCode,
-} from "./errors.ts";
+} from "./errors.js";
 
 export {
   defineModel,
@@ -60,7 +60,7 @@ export {
   type DefineModelInput,
   type DefineSchemaOptions,
   type TypedModel,
-} from "./schema/builder.ts";
+} from "./schema/builder.js";
 
 export {
   loadSchema,
@@ -68,13 +68,13 @@ export {
   validateModelIR,
   validateSchemaIR,
   type LoadSchemaOptions,
-} from "./schema/ir.ts";
+} from "./schema/ir.js";
 
 export {
   compileQuery,
   resolveBudgets,
   type CompileOptions,
-} from "./compiler/compile.ts";
+} from "./compiler/compile.js";
 
 export {
   describeCatalog,
@@ -87,17 +87,17 @@ export {
   type CatalogSnapshot,
   type CatalogSummaryItem,
   type DescribeCatalogOptions,
-} from "./catalog/describe.ts";
+} from "./catalog/describe.js";
 
 export {
   toMcpTools,
   type McpToolDefinition,
   type ToMcpToolsOptions,
-} from "./catalog/mcp.ts";
+} from "./catalog/mcp.js";
 
 export {
   createEngine,
   type CreateEngineOptions,
   type QueryResult,
   type SemanticEngine,
-} from "./runtime/engine.ts";
+} from "./runtime/engine.js";

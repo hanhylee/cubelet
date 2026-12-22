@@ -1,9 +1,9 @@
-import { SemqliteError } from "../errors.ts";
-import { loadSchema, type LoadSchemaOptions } from "../schema/ir.ts";
-import type { SemanticSchema } from "../types.ts";
-import { parseYaml } from "./parser.ts";
+import { SemqliteError } from "../errors.js";
+import { loadSchema, type LoadSchemaOptions } from "../schema/ir.js";
+import type { SemanticSchema } from "../types.js";
+import { parseYaml } from "./parser.js";
 
-export { parseYaml } from "./parser.ts";
+export { parseYaml } from "./parser.js";
 
 /**
  * Parses a YAML semantic schema document and validates it into the same

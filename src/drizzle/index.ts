@@ -1,5 +1,5 @@
-import { SemqliteError } from "../errors.ts";
-import { defineModel, type TypedModel } from "../schema/builder.ts";
+import { SemqliteError } from "../errors.js";
+import { defineModel, type TypedModel } from "../schema/builder.js";
 import type {
   DimensionIR,
   DimensionType,
@@ -8,7 +8,7 @@ import type {
   PolicyHook,
   RelationIR,
   TimeStorage,
-} from "../types.ts";
+} from "../types.js";
 
 const DRIZZLE_NAME_SYM = Symbol.for("drizzle:Name");
 const DRIZZLE_COLUMNS_SYM = Symbol.for("drizzle:Columns");

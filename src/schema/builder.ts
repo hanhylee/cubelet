@@ -1,4 +1,4 @@
-import { SchemaError } from "../errors.ts";
+import { SchemaError } from "../errors.js";
 import type {
   DimensionIR,
   FilterClause,
@@ -10,8 +10,8 @@ import type {
   ResolveTableHook,
   SchemaIR,
   SemanticSchema,
-} from "../types.ts";
-import { validateModelIR, validateSchemaIR } from "./ir.ts";
+} from "../types.js";
+import { validateModelIR, validateSchemaIR } from "./ir.js";
 
 export interface DefineModelInput<
   TName extends string = string,

@@ -1,4 +1,4 @@
-import { SemqliteError } from "../errors.ts";
+import { SemqliteError } from "../errors.js";
 
 interface Line {
   readonly lineNo: number;

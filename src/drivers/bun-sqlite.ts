@@ -1,4 +1,4 @@
-import type { QueryExecutor, SqlBinding } from "../types.ts";
+import type { QueryExecutor, SqlBinding } from "../types.js";
 
 export interface BunSqliteStatementLike {
   all(...params: SqlBinding[]): unknown[];

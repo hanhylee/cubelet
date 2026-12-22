@@ -4,7 +4,7 @@ import {
   TIME_GRAINS,
   type CompileBudgets,
   type SemanticSchema,
-} from "../types.ts";
+} from "../types.js";
 
 export interface McpToolDefinition {
   readonly name: string;

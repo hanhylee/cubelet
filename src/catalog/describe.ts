@@ -1,8 +1,8 @@
-import { QueryError } from "../errors.ts";
+import { QueryError } from "../errors.js";
 import {
   isDirectDimension,
   resolveProjectedDimension,
-} from "../schema/graph.ts";
+} from "../schema/graph.js";
 import {
   FILTER_OPERATORS,
   TIME_GRAINS,
@@ -13,7 +13,7 @@ import {
   type RelationType,
   type SemanticSchema,
   type TimeGrain,
-} from "../types.ts";
+} from "../types.js";
 
 export interface CatalogDimension {
   readonly name: string;

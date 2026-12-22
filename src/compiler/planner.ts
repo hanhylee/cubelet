@@ -1,8 +1,8 @@
-import { BudgetError, FanOutError, PolicyError, QueryError } from "../errors.ts";
+import { BudgetError, FanOutError, PolicyError, QueryError } from "../errors.js";
 import {
   isDirectDimension,
   resolveProjectedDimension,
-} from "../schema/graph.ts";
+} from "../schema/graph.js";
 import {
   ALLOW_ALL_POLICY,
   type BaseMeasureIR,
@@ -17,19 +17,19 @@ import {
   type SemanticSchema,
   type SqlBinding,
   type TimeGrain,
-} from "../types.ts";
+} from "../types.js";
 import {
   assertSafeIdentifier,
   quoteAlias,
   quoteIdent,
-} from "../utils/identifiers.ts";
-import { compileTimeBucket } from "../utils/time.ts";
+} from "../utils/identifiers.js";
+import { compileTimeBucket } from "../utils/time.js";
 import {
   checkExprDepth,
   compileDerivedExpression,
   compileFilterClause,
   type ResolvedFieldExpr,
-} from "./expressions.ts";
+} from "./expressions.js";
 
 export interface JoinNode {
   readonly pathKey: string;

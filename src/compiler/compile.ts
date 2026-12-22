@@ -1,4 +1,4 @@
-import { BudgetError } from "../errors.ts";
+import { BudgetError } from "../errors.js";
 import {
   DEFAULT_BUDGETS,
   type CompileBudgets,
@@ -7,9 +7,9 @@ import {
   type SemanticQuery,
   type SemanticSchema,
   type SqlBinding,
-} from "../types.ts";
-import { quoteAlias, quoteIdent } from "../utils/identifiers.ts";
-import { buildQueryPlan } from "./planner.ts";
+} from "../types.js";
+import { quoteAlias, quoteIdent } from "../utils/identifiers.js";
+import { buildQueryPlan } from "./planner.js";
 
 export interface CompileOptions<TCtx = Record<string, unknown>> {
   readonly context?: TCtx;

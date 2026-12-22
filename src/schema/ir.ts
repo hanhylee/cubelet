@@ -1,4 +1,4 @@
-import { SchemaError } from "../errors.ts";
+import { SchemaError } from "../errors.js";
 import {
   BASE_MEASURE_TYPES,
   DIMENSION_TYPES,
@@ -15,9 +15,9 @@ import {
   type ResolveTableHook,
   type SchemaIR,
   type SemanticSchema,
-} from "../types.ts";
-import { assertSafeIdentifier } from "../utils/identifiers.ts";
-import { validateSchemaGraph } from "./graph.ts";
+} from "../types.js";
+import { assertSafeIdentifier } from "../utils/identifiers.js";
+import { validateSchemaGraph } from "./graph.js";
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);

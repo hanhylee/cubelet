@@ -1,10 +1,10 @@
-import { SchemaError } from "../errors.ts";
+import { SchemaError } from "../errors.js";
 import type {
   DirectDimensionIR,
   MeasureIR,
   ModelIR,
   SchemaIR,
-} from "../types.ts";
+} from "../types.js";
 
 const DERIVED_IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/g;
 

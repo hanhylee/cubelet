@@ -1,4 +1,4 @@
-import { BudgetError, QueryError } from "../errors.ts";
+import { BudgetError, QueryError } from "../errors.js";
 import type {
   DimensionType,
   FilterClause,
@@ -6,7 +6,7 @@ import type {
   ResolvedBudgets,
   SqlBinding,
   SqlPrimitive,
-} from "../types.ts";
+} from "../types.js";
 
 export interface ResolvedFieldExpr {
   readonly sql: string;

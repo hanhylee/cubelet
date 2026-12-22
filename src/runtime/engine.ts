@@ -6,14 +6,14 @@ import {
   type CatalogSnapshot,
   type CatalogSummaryItem,
   type DescribeCatalogOptions,
-} from "../catalog/describe.ts";
+} from "../catalog/describe.js";
 import {
   toMcpTools,
   type McpToolDefinition,
   type ToMcpToolsOptions,
-} from "../catalog/mcp.ts";
-import { compileQuery, type CompileOptions } from "../compiler/compile.ts";
-import { QueryError } from "../errors.ts";
+} from "../catalog/mcp.js";
+import { compileQuery, type CompileOptions } from "../compiler/compile.js";
+import { QueryError } from "../errors.js";
 import type {
   CompileBudgets,
   CompiledQuery,
@@ -22,7 +22,7 @@ import type {
   SemanticQuery,
   SemanticSchema,
   SqlBinding,
-} from "../types.ts";
+} from "../types.js";
 
 export interface CreateEngineOptions<TCtx = Record<string, unknown>> {
   readonly schema: SemanticSchema<TCtx>;

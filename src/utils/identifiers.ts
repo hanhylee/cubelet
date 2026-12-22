@@ -1,4 +1,4 @@
-import { SchemaError } from "../errors.ts";
+import { SchemaError } from "../errors.js";
 
 /**
  * Strict safe SQLite identifier format: ASCII letter or underscore followed by

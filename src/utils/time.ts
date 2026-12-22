@@ -1,5 +1,5 @@
-import { QueryError } from "../errors.ts";
-import type { TimeGrain, TimeStorage } from "../types.ts";
+import { QueryError } from "../errors.js";
+import type { TimeGrain, TimeStorage } from "../types.js";
 
 /**
  * Compiles a SQLite expression that truncates a timestamp column to the requested
