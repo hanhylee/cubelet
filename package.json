@@ -1,8 +1,17 @@
 {
   "name": "cubelet",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Zero-dependency TypeScript semantic layer and safe SQLite analytical query compiler for AI agents, dashboards, Bun, Cloudflare D1, better-sqlite3, and LibSQL.",
+  "author": "Han <https://github.com/hanhylee>",
   "license": "MIT",
+  "homepage": "https://github.com/hanhylee/cubelet#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hanhylee/cubelet.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hanhylee/cubelet/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "keywords": [
@@ -44,13 +53,16 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "typecheck": "bun check",
     "test": "bun test test/",
     "bench": "bun run bench/run.ts",
+    "example": "bun run examples/quickstart.ts",
     "build": "bun run scripts/build.ts",
+    "prepublishOnly": "bun run scripts/build.ts --require-types",
     "verify": "bun run typecheck && bun run test && bun run build"
   },
   "peerDependencies": {

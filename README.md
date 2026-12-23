@@ -1,8 +1,25 @@
 # cubelet
 
+[![npm version](https://img.shields.io/npm/v/cubelet.svg)](https://www.npmjs.com/package/cubelet)
+[![CI](https://github.com/hanhylee/cubelet/actions/workflows/ci.yml/badge.svg)](https://github.com/hanhylee/cubelet/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/cubelet.svg)](./LICENSE)
+[![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
+
 **Zero-dependency TypeScript semantic layer and safe SQLite analytical query compiler** for AI agents, dashboards, Bun, Cloudflare D1, `better-sqlite3`, and LibSQL/Turso.
 
 `cubelet` compiles structured JSON queries into single-statement, parameterized, fan-out-safe SQLite SQL — without running a separate semantic server like Cube.
+
+## Install
+
+```bash
+npm install cubelet
+# or
+bun add cubelet
+# or
+pnpm add cubelet
+```
+
+Requires Node.js `>=20`, Bun, or Cloudflare Workers/D1. Zero runtime dependencies.
 
 ## Why `cubelet`?
 
@@ -77,15 +94,101 @@ const { rows, meta } = await engine.query(
 );
 ```
 
+## 3-Tool MCP Integration for AI Agents
+
+Mount `list_models`, `describe_model`, and `query_metrics` directly onto any MCP server — compact JSON schemas (~879 tokens for 3 models) with tenant context enforced at dispatch time:
+
+```ts
+// 1. Register tool schemas with your MCP server
+const tools = engine.toMcpTools({ prefix: "analytics_" });
+// -> ["analytics_list_models", "analytics_describe_model", "analytics_query_metrics"]
+
+// 2. Dispatch incoming MCP tool calls with authenticated tenant context
+const result = await engine.handleMcpToolCall(
+  "analytics_query_metrics",
+  {
+    model: "orders",
+    dimensions: ["customer.tier"],
+    measures: ["revenue", "orderCount", "aov"],
+    sort: [{ field: "revenue", dir: "desc" }],
+  },
+  { prefix: "analytics_", context: { orgId: "org_123" } },
+);
+```
+
 ## Subpath Exports
 
 | Import | Purpose | Runtime deps |
-| :--- | :--- | :--- |
+| :--- | :--- | :---: |
 | `cubelet` | Core compiler, TS builder, `fromTables`, curated `views`, JSON IR loader, catalog, MCP tools, `createEngine` (`load`/`meta`/`CacheAdapter`) | `0` |
 | `cubelet/client` | Browser-safe `ResultSet` pivot helpers (`tablePivot`, `chartPivot`, `series`) and pure runtime validators (`validateSemanticQuery`, `validateResultSet`) | `0` |
 | `cubelet/drivers` | `bunSqliteDriver`, `d1Driver`, `betterSqlite3Driver`, `libsqlDriver` | `0` |
 | `cubelet/yaml` | `parseYamlSchema()` compiling YAML directly into the canonical JSON IR | `0` |
 | `cubelet/drizzle` | `fromDrizzleTable(table, overrides)` importing Drizzle `sqliteTable` metadata | `0` (optional peer) |
+
+## Drivers (`cubelet/drivers`)
+
+Swap the executor to run the exact same semantic models on any SQLite runtime:
+
+```ts
+import {
+  betterSqlite3Driver,
+  bunSqliteDriver,
+  d1Driver,
+  libsqlDriver,
+} from "cubelet/drivers";
+
+// Cloudflare Workers / D1
+const d1Engine = createEngine({ schema, executor: d1Driver(env.DB) });
+
+// Node.js better-sqlite3
+const nodeEngine = createEngine({ schema, executor: betterSqlite3Driver(sqlite) });
+
+// Turso / LibSQL
+const tursoEngine = createEngine({ schema, executor: libsqlDriver(libsqlClient) });
+
+// Bun
+const bunEngine = createEngine({ schema, executor: bunSqliteDriver(new Database("app.db")) });
+```
+
+## Drizzle & YAML Interop
+
+Import existing Drizzle `sqliteTable` definitions without duplicating columns or enums:
+
+```ts
+import { defineSchema } from "cubelet";
+import { fromDrizzleTable } from "cubelet/drizzle";
+import { invoicesTable } from "./db/schema";
+
+const invoices = fromDrizzleTable<{ orgId: string }>(invoicesTable, {
+  excludeColumns: ["org_id"],
+  measures: {
+    revenue: { type: "sum", column: "total_cents", unit: "usd_cents" },
+  },
+  policy: (ctx) => ({ field: "org_id", op: "eq", value: ctx.orgId }),
+});
+
+const schema = defineSchema({ models: [invoices] });
+```
+
+Or define schemas declaratively in YAML with zero external parser dependencies:
+
+```ts
+import { parseYamlSchema } from "cubelet/yaml";
+
+const schema = parseYamlSchema(`
+version: 1
+models:
+  orders:
+    table: orders
+    primaryKey: id
+    dimensions:
+      status: { column: status, type: string, enum: [paid, refunded] }
+    measures:
+      orderCount: { type: count }
+      revenue: { type: sum, column: amount_cents, unit: usd_cents }
+`);
+```
 
 ## Dynamic Tables, Curated Views, Public-Safe `ResultSet`, and Caching
 
@@ -187,7 +290,7 @@ Package sizes and direct dependency counts measured from `registry.npmjs.org` (`
 
 | Tool | Direct Deps | Unpacked Size | Embeds in Workers/D1 | Fan-Out Guard | D1 Ceilings | Built-in MCP Catalog | Best Fit |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`cubelet`** (`1.0.0`) | **0** | **188 KB** (`52 KB` core) | Yes (native) | Pre-agg CTE | Yes (`json_each` + depth/param caps) | Yes | Embedded SQLite/D1/Turso analytics & AI agents |
+| **`cubelet`** (`1.0.3`) | **0** | **199 KB** (`46 KB` gzipped) | Yes (native) | Pre-agg CTE | Yes (`json_each` + depth/param caps) | Yes | Embedded SQLite/D1/Turso analytics & AI agents |
 | **`@verybigthings/semantic-layer`** (`3.0.1`) | 8 | 4,690 KB | Partial | Manual SQL | No | No | Multi-DB TS code-first SQL generation |
 | **`@malloydata/malloy`** (`0.0.443`) | 10 | 4,271 KB | Partial | Nested queries | No | AST only | Rich Malloy DSL across DuckDB/BigQuery/Postgres |
 | **`@cubejs-backend`** (`1.8.46`) | 25+ | 3,935 KB+ (+ Rust store) | No (server) | Symmetric agg / Cube Store | No | Meta / AI API | Dedicated warehouse BI + heavy pre-agg caching |
@@ -195,6 +298,20 @@ Package sizes and direct dependency counts measured from `registry.npmjs.org` (`
 | **`kysely`** (`0.29.10`) | 0 | 1,742 KB | Yes | No (query builder) | No | No | Typed SQL building without semantic metrics |
 
 *Where heavier tools still win:* if you need cross-warehouse BI (Snowflake, BigQuery, Postgres) or materialized Parquet pre-aggregation caching across terabytes, use **Cube** or **Malloy**. `cubelet` is purpose-built for zero-infra SQLite/D1/Turso apps and AI agents.
+
+## Try Locally
+
+```bash
+git clone https://github.com/hanhylee/cubelet.git
+cd cubelet
+bun run example   # runs in-memory SQLite fan-out + RLS + MCP demo
+bun run verify    # typecheck + 36 tests + ESM build
+bun run bench     # reproduces the benchmark table above
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) and [CHANGELOG.md](./CHANGELOG.md).
 
 ## License
 
