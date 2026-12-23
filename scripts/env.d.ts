@@ -53,6 +53,8 @@ declare const console: {
 };
 
 declare const process: {
+  readonly argv: readonly string[];
+  readonly env: Record<string, string | undefined>;
   exit(code?: number): never;
 };
 

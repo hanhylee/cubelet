@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Typecheck, test, and build
+        run: bun run verify
+
+      - name: Run quickstart example
+        run: bun run example
+
+      - name: Smoke-test ESM exports in Node.js
+        run: |
+          node --input-type=module -e '
+            const core = await import("./dist/index.js");
+            const client = await import("./dist/client/index.js");
+            const drivers = await import("./dist/drivers/index.js");
+            const yaml = await import("./dist/yaml/index.js");
+            const drizzle = await import("./dist/drizzle/index.js");
+            if (typeof core.compileQuery !== "function") throw new Error("missing compileQuery");
+            if (typeof client.chartPivot !== "function") throw new Error("missing chartPivot");
+            if (typeof drivers.d1Driver !== "function") throw new Error("missing d1Driver");
+            if (typeof yaml.parseYamlSchema !== "function") throw new Error("missing parseYamlSchema");
+            if (typeof drizzle.fromDrizzleTable !== "function") throw new Error("missing fromDrizzleTable");
+            console.log("All 5 ESM entrypoints verified in Node", process.version);
+          '
