@@ -264,6 +264,7 @@ export function buildQueryPlan<TCtx>(
   const grainJoins = new Map<string, JoinNode>();
   const ctePlans = new Map<string, CtePlan>();
   const usedCteNames = new Set<string>();
+  const usedCteNamesLower = new Set<string>([basePhysicalTable.toLowerCase()]);
   let joinCounter = 0;
   let maxDepth = 1;
 
@@ -327,13 +328,15 @@ export function buildQueryPlan<TCtx>(
           throw new QueryError(`Relation target "${rel.target}" not found`);
         }
         const alias = `j${joinCounter++}`;
+        const physicalTable = resolvePhysicalTable(schema, targetModel);
+        usedCteNamesLower.add(physicalTable.toLowerCase());
         grainJoins.set(pathKey, {
           pathKey,
           alias,
           parentAlias: currentAlias,
           relation: rel,
           targetModel,
-          physicalTable: resolvePhysicalTable(schema, targetModel),
+          physicalTable,
         });
         currentAlias = alias;
         currentModel = targetModel;
@@ -571,18 +574,41 @@ export function buildQueryPlan<TCtx>(
     const pathKey = relPath.join(".");
     let cte = ctePlans.get(pathKey);
     if (!cte) {
+      const physicalTable = resolvePhysicalTable(schema, targetModel);
+      usedCteNamesLower.add(physicalTable.toLowerCase());
       const candidate = `_cte_${pathKey.replace(/[^A-Za-z0-9_]/g, "_")}`;
-      const cteName =
-        candidate.length <= 64 && !usedCteNames.has(candidate)
-          ? (usedCteNames.add(candidate), candidate)
-          : allocateSafeIdent(candidate, pathKey, usedCteNames);
+      let cteName: string;
+      if (
+        candidate.length <= 64 &&
+        !usedCteNamesLower.has(candidate.toLowerCase())
+      ) {
+        cteName = candidate;
+        usedCteNames.add(cteName);
+        usedCteNamesLower.add(cteName.toLowerCase());
+      } else {
+        // Allocate until both exact and case-insensitive SQLite identifier sets are free
+        let attempt = 0;
+        for (;;) {
+          const next = allocateSafeIdent(
+            candidate,
+            attempt === 0 ? pathKey : `${pathKey}#${attempt}`,
+            usedCteNames,
+          );
+          if (!usedCteNamesLower.has(next.toLowerCase())) {
+            cteName = next;
+            usedCteNamesLower.add(cteName.toLowerCase());
+            break;
+          }
+          attempt++;
+        }
+      }
       cte = {
         pathKey,
         cteName,
         parentAlias: parent.alias,
         relation: rel,
         targetModel,
-        physicalTable: resolvePhysicalTable(schema, targetModel),
+        physicalTable,
         items: new Map(),
       };
       ctePlans.set(pathKey, cte);
@@ -955,6 +981,35 @@ export function buildQueryPlan<TCtx>(
   }
 
   // -------------------------------------------------------------------------
+  // 2b. Resolve ORDER BY BEFORE compiling JOINs so unselected joined sort
+  //     dimensions register their grainJoins, RLS policies, and table counts!
+  // -------------------------------------------------------------------------
+  const orderByClauses: string[] = [];
+  if (query.sort) {
+    for (const s of query.sort) {
+      if (s.dir !== "asc" && s.dir !== "desc") {
+        throw new QueryError(`Invalid sort direction "${String(s.dir)}"`);
+      }
+      const dirSql = s.dir.toUpperCase();
+      const outputAlias = outputAliasMap.get(s.field);
+      if (outputAlias) {
+        orderByClauses.push(`${quoteAlias(outputAlias)} ${dirSql}`);
+      } else if (!hasMeasures) {
+        // Non-aggregated detail query may sort by any valid (and view-allowed) dimension
+        const r = resolveDimensionRef(s.field);
+        orderByClauses.push(
+          `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)} ${dirSql}`,
+        );
+      } else {
+        throw new QueryError(
+          `Sort field "${s.field}" must be present in the query's selected dimensions, timeDimension, or measures`,
+          { field: s.field },
+        );
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // 3. Compile CTEs for one_to_many pre-aggregations (with RLS inside CTEs!)
   // -------------------------------------------------------------------------
   const compiledCtes: { sql: string; params: SqlBinding[]; name: string }[] = [];
@@ -1070,33 +1125,8 @@ export function buildQueryPlan<TCtx>(
   }
 
   // -------------------------------------------------------------------------
-  // 5. Compile ORDER BY, LIMIT, OFFSET
+  // 5. Validate LIMIT and OFFSET
   // -------------------------------------------------------------------------
-  const orderByClauses: string[] = [];
-  if (query.sort) {
-    for (const s of query.sort) {
-      if (s.dir !== "asc" && s.dir !== "desc") {
-        throw new QueryError(`Invalid sort direction "${String(s.dir)}"`);
-      }
-      const dirSql = s.dir.toUpperCase();
-      const outputAlias = outputAliasMap.get(s.field);
-      if (outputAlias) {
-        orderByClauses.push(`${quoteAlias(outputAlias)} ${dirSql}`);
-      } else if (!hasMeasures) {
-        // Non-aggregated detail query may sort by any valid model dimension
-        const r = resolveDimensionRef(s.field);
-        orderByClauses.push(
-          `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)} ${dirSql}`,
-        );
-      } else {
-        throw new QueryError(
-          `Sort field "${s.field}" must be present in the query's selected dimensions, timeDimension, or measures`,
-          { field: s.field },
-        );
-      }
-    }
-  }
-
   const effectiveMaxLimit =
     activeView?.maxLimit !== undefined
       ? Math.min(budgets.maxLimit, activeView.maxLimit)

@@ -550,7 +550,11 @@ export function validateSchemaIR(
   const ir: SchemaIR = {
     version: 1,
     models,
-    ...(views ? { views } : {}),
+    ...(views
+      ? { views }
+      : options.allowEmpty && Object.keys(models).length === 0
+        ? { views: {} }
+        : {}),
   };
   validateSchemaGraph(ir);
   return ir;

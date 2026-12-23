@@ -61,9 +61,15 @@ function buildValidColumns(table: TableDef): Set<string> {
   const valid = new Set<string>([pk]);
   for (const col of table.columns) {
     assertSafeIdentifier(col.name, `column name on table "${table.name}"`);
-    if (!SKIPPED_COLUMN_TYPES.has(col.type)) {
-      valid.add(col.name);
+    if (SKIPPED_COLUMN_TYPES.has(col.type)) {
+      if (col.name === pk) {
+        throw new SchemaError(
+          `Primary key column "${pk}" on table "${table.name}" cannot have unsupported type "${col.type}"`,
+        );
+      }
+      continue;
     }
+    valid.add(col.name);
   }
   return valid;
 }

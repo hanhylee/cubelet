@@ -284,21 +284,64 @@ function validateFilterClauseRuntime(
     throw new QueryError(`Filter at ${path} has invalid operator`);
   }
   const op = raw.op as FilterOperator;
-  if ("value" in raw && raw.value !== undefined) {
-    if (Array.isArray(raw.value)) {
-      if (!raw.value.every(isSqlPrimitive)) {
-        throw new QueryError(
-          `Filter at ${path} array value contains non-scalar entries`,
-        );
-      }
-      return { field: raw.field, op, value: [...raw.value] };
+  const val = raw.value;
+  if (op === "is_null" || op === "is_not_null") {
+    if (val !== undefined) {
+      throw new QueryError(`Filter "${op}" at ${path} must not specify a value`);
     }
-    if (!isSqlPrimitive(raw.value)) {
-      throw new QueryError(`Filter at ${path} value must be a finite scalar`);
-    }
-    return { field: raw.field, op, value: raw.value };
+    return { field: raw.field, op };
   }
-  return { field: raw.field, op };
+  if (op === "in" || op === "not_in") {
+    if (!Array.isArray(val) || val.length === 0 || !val.every(isSqlPrimitive)) {
+      throw new QueryError(
+        `Filter "${op}" at ${path} requires a non-empty array of finite scalars`,
+      );
+    }
+    return { field: raw.field, op, value: [...val] };
+  }
+  if (op === "between") {
+    if (
+      !Array.isArray(val) ||
+      val.length !== 2 ||
+      !(
+        (typeof val[0] === "string" ||
+          (typeof val[0] === "number" && Number.isFinite(val[0]))) &&
+        (typeof val[1] === "string" ||
+          (typeof val[1] === "number" && Number.isFinite(val[1])))
+      )
+    ) {
+      throw new QueryError(
+        `Filter "between" at ${path} requires a [min, max] tuple of finite numbers or strings`,
+      );
+    }
+    return { field: raw.field, op, value: [val[0], val[1]] };
+  }
+  if (op === "contains" || op === "starts_with") {
+    if (typeof val !== "string") {
+      throw new QueryError(
+        `Filter "${op}" at ${path} requires a string value`,
+      );
+    }
+    return { field: raw.field, op, value: val };
+  }
+  if (op === "gt" || op === "gte" || op === "lt" || op === "lte") {
+    if (
+      typeof val !== "string" &&
+      !(typeof val === "number" && Number.isFinite(val))
+    ) {
+      throw new QueryError(
+        `Filter "${op}" at ${path} requires a finite number or string value`,
+      );
+    }
+    return { field: raw.field, op, value: val };
+  }
+  // eq / neq
+  if (val === undefined || Array.isArray(val) || !isSqlPrimitive(val)) {
+    throw new QueryError(
+      `Filter "${op}" at ${path} requires a finite scalar value`,
+    );
+  }
+  return { field: raw.field, op, value: val };
 }
 
 /**
@@ -423,6 +466,21 @@ export function validateSemanticQuery(
     includeDefaultFilters = raw.includeDefaultFilters;
   }
 
+  if (
+    (dimensions?.length ?? 0) === 0 &&
+    (measures?.length ?? 0) === 0 &&
+    timeDimension === undefined
+  ) {
+    throw new QueryError(
+      "SemanticQuery must select at least one dimension, timeDimension, or measure",
+    );
+  }
+  if (timeGrain !== undefined && timeDimension === undefined) {
+    throw new QueryError(
+      'SemanticQuery cannot specify "timeGrain" without "timeDimension"',
+    );
+  }
+
   return {
     model: raw.model,
     ...(dimensions !== undefined ? { dimensions } : {}),
@@ -482,6 +540,38 @@ export function validateResultSet(raw: unknown): ResultSet {
     if (typeof c.title !== "string") {
       throw new QueryError(`ResultSet.columns[${i}].title must be a string`);
     }
+    if (c.unit !== undefined && typeof c.unit !== "string") {
+      throw new QueryError(`ResultSet.columns[${i}].unit must be a string`);
+    }
+    let grain: TimeGrain | undefined;
+    if (c.grain !== undefined) {
+      if (
+        typeof c.grain !== "string" ||
+        !(TIME_GRAINS as readonly string[]).includes(c.grain)
+      ) {
+        throw new QueryError(
+          `ResultSet.columns[${i}].grain "${String(c.grain)}" is invalid`,
+        );
+      }
+      grain = c.grain as TimeGrain;
+    }
+    let enumLabels: Record<string, string> | undefined;
+    if (c.enumLabels !== undefined) {
+      if (!isRecord(c.enumLabels)) {
+        throw new QueryError(
+          `ResultSet.columns[${i}].enumLabels must be an object`,
+        );
+      }
+      enumLabels = {};
+      for (const [k, v] of Object.entries(c.enumLabels)) {
+        if (typeof v !== "string") {
+          throw new QueryError(
+            `ResultSet.columns[${i}].enumLabels["${k}"] must be a string`,
+          );
+        }
+        enumLabels[k] = v;
+      }
+    }
     return {
       alias: c.alias,
       kind: c.kind,
@@ -489,10 +579,8 @@ export function validateResultSet(raw: unknown): ResultSet {
       type: c.type as DimensionType | "number",
       title: c.title,
       ...(typeof c.unit === "string" ? { unit: c.unit } : {}),
-      ...(typeof c.grain === "string" ? { grain: c.grain as TimeGrain } : {}),
-      ...(isRecord(c.enumLabels)
-        ? { enumLabels: c.enumLabels as Record<string, string> }
-        : {}),
+      ...(grain !== undefined ? { grain } : {}),
+      ...(enumLabels !== undefined ? { enumLabels } : {}),
     };
   });
 

@@ -367,4 +367,93 @@ describe("curated views, view RLS, limits, CTE naming, and opt-in maxTables", ()
       expect(cteName.length <= 64).toBe(true);
     }
   });
+
+  test("sorts by unselected joined dimension on a view with its LEFT JOIN & RLS emitted, and avoids CTE shadowing physical tables", async () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE parents (id INTEGER PRIMARY KEY, c_id INTEGER NOT NULL);
+      CREATE TABLE lookup (id INTEGER PRIMARY KEY, rank INTEGER NOT NULL);
+      CREATE TABLE _cte_items (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, amt INTEGER NOT NULL);
+      INSERT INTO lookup VALUES (1, 20), (2, 10);
+      INSERT INTO parents VALUES (100, 1), (200, 2);
+      INSERT INTO _cte_items VALUES (1, 100, 50), (2, 200, 75);
+    `);
+
+    const lookup = defineModel({
+      name: "lookup",
+      table: "lookup",
+      primaryKey: "id",
+      dimensions: { rank: { column: "rank", type: "number" } },
+      measures: { count: { type: "count" } },
+    });
+    const cteItems = defineModel({
+      name: "cte_items",
+      table: "_cte_items",
+      primaryKey: "id",
+      dimensions: { id: { column: "id", type: "number" } },
+      measures: { sumAmt: { type: "sum", column: "amt" } },
+    });
+    const parents = defineModel({
+      name: "parents",
+      table: "parents",
+      primaryKey: "id",
+      dimensions: { id: { column: "id", type: "number" } },
+      measures: { count: { type: "count" } },
+      relations: {
+        lkp: { target: "lookup", type: "many_to_one", on: ["c_id", "id"] },
+        items: {
+          target: "cte_items",
+          type: "one_to_many",
+          on: ["id", "parent_id"],
+        },
+      },
+    });
+    const parentView = defineView({
+      name: "parent_view",
+      model: "parents",
+      dimensions: ["id", "lkp.rank"],
+      measures: ["items.sumAmt"],
+    });
+
+    const schema = defineSchema({
+      models: [lookup, cteItems, parents],
+      views: [parentView],
+    });
+    const engine = createEngine({ schema, executor: bunSqliteDriver(db) });
+
+    // 1. Detail query selecting only `id` while sorting by unselected joined `lkp.rank`
+    const sorted = await engine.load({
+      model: "parent_view",
+      dimensions: ["id"],
+      sort: [{ field: "lkp.rank", dir: "asc" }],
+    });
+    expect(sorted.data).toEqual([{ id: 200 }, { id: 100 }]);
+    expect(sorted.meta.referencedModels).toEqual(["parents", "lookup"]);
+
+    // Verify maxTables counts the sort-introduced join
+    expect(() =>
+      engine.compile(
+        {
+          model: "parent_view",
+          dimensions: ["id"],
+          sort: [{ field: "lkp.rank", dir: "asc" }],
+        },
+        { budgets: { maxTables: 1 } },
+      ),
+    ).toThrow(BudgetError);
+
+    // 2. Relation `items` targeting physical table `_cte_items` does NOT shadow `_cte_items`
+    const cteRes = await engine.load({
+      model: "parent_view",
+      dimensions: ["id"],
+      measures: ["items.sumAmt"],
+      sort: [{ field: "id", dir: "asc" }],
+    });
+    expect(cteRes.data).toEqual([
+      { id: 100, "items.sumAmt": 50 },
+      { id: 200, "items.sumAmt": 75 },
+    ]);
+
+    db.close();
+  });
 });

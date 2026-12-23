@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   chartPivot,
@@ -229,13 +230,62 @@ describe("ResultSet, engine.load, tenant-isolated CacheAdapter, and browser-safe
       series: [{ key: "count", ref: "count", title: "Count", values: [] }],
     });
 
-    // 8. Pure runtime validators round-trip & reject malformed inputs
+    // 8. Pure runtime validators round-trip & reject malformed queries and ResultSets
     expect(validateSemanticQuery(q).model).toBe("orders");
     expect(validateResultSet(resA1).meta.rowCount).toBe(2);
     expect(() =>
       validateSemanticQuery({ model: "orders", limit: 99999 }),
     ).toThrow(QueryError);
+    // Reject missing selection & orphan timeGrain
+    expect(() =>
+      validateSemanticQuery({ model: "orders", timeGrain: "day" }),
+    ).toThrow(QueryError);
+    expect(() => validateSemanticQuery({ model: "orders" })).toThrow(QueryError);
+    // Reject invalid filter operator operand shapes
+    expect(() =>
+      validateSemanticQuery({
+        model: "orders",
+        measures: ["count"],
+        filters: [{ field: "status", op: "in", value: "ok" }],
+      }),
+    ).toThrow(QueryError);
+    expect(() =>
+      validateSemanticQuery({
+        model: "orders",
+        measures: ["count"],
+        filters: [{ field: "status", op: "between", value: [1] }],
+      }),
+    ).toThrow(QueryError);
+    expect(() =>
+      validateSemanticQuery({
+        model: "orders",
+        measures: ["count"],
+        filters: [{ field: "status", op: "is_null", value: true }],
+      }),
+    ).toThrow(QueryError);
+    expect(() =>
+      validateSemanticQuery({
+        model: "orders",
+        measures: ["count"],
+        filters: [{ field: "status", op: "contains", value: 123 }],
+      }),
+    ).toThrow(QueryError);
+    // Reject invalid ResultSet metadata (bad grain, non-string enumLabels)
     expect(() => validateResultSet({ bad: true })).toThrow(QueryError);
+    expect(() =>
+      validateResultSet({
+        ...resA1,
+        columns: [{ ...resA1.columns[0]!, grain: "century" }],
+      }),
+    ).toThrow(QueryError);
+    expect(() =>
+      validateResultSet({
+        ...resA1,
+        columns: [
+          { ...resA1.columns[0]!, enumLabels: { ok: { nested: true } } },
+        ],
+      }),
+    ).toThrow(QueryError);
 
     // 9. decodeResultRows normalizes missing keys to null and rejects non-finite numbers
     const compiled = engine.compile(
@@ -252,32 +302,49 @@ describe("ResultSet, engine.load, tenant-isolated CacheAdapter, and browser-safe
     db.close();
   });
 
-  test("packed dist/client/index.js bundles cleanly for browsers with zero driver or Node/Bun imports", async () => {
+  test("packed cubelet/client export bundles cleanly for an isolated browser consumer with zero driver or Node/Bun imports", async () => {
     const repoRoot = resolve(import.meta.dir, "..");
     const distClient = resolve(repoRoot, "dist", "client", "index.js");
 
-    // Ensure dist/client/index.js is freshly built
-    const buildRun = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
-      cwd: repoRoot,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(buildRun.exitCode).toBe(0);
+    // Read-only when dist/ already exists; build only if absent
+    if (!existsSync(distClient)) {
+      const buildRun = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
+        cwd: repoRoot,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(buildRun.exitCode).toBe(0);
+    }
 
-    const bundled = await Bun.build({
-      entrypoints: [distClient],
-      target: "browser",
-      format: "esm",
-    });
-    expect(bundled.success).toBe(true);
-    const out = bundled.outputs[0] as { text(): Promise<string> };
-    const code = await out.text();
-    expect(code.includes("bun:sqlite")).toBe(false);
-    expect(code.includes("better-sqlite3")).toBe(false);
-    expect(code.includes("@libsql/client")).toBe(false);
-    expect(code.includes("drizzle-orm")).toBe(false);
-    expect(code.includes("node:")).toBe(false);
-    expect(code.includes("chartPivot")).toBe(true);
-    expect(code.includes("tablePivot")).toBe(true);
+    // Exercise real package.json "exports": { "./client": ... } resolution in an isolated temp dir
+    const probe = Bun.spawnSync(
+      [
+        "bun",
+        "-e",
+        `
+        import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+        import { tmpdir } from "node:os";
+        import { join } from "node:path";
+        const dir = mkdtempSync(join(tmpdir(), "cubelet-client-consumer-"));
+        try {
+          mkdirSync(join(dir, "node_modules"), { recursive: true });
+          symlinkSync(${JSON.stringify(repoRoot)}, join(dir, "node_modules", "cubelet"), "dir");
+          const entry = join(dir, "app.ts");
+          writeFileSync(entry, 'import { chartPivot, tablePivot, series, validateSemanticQuery, validateResultSet } from "cubelet/client"; export { chartPivot, tablePivot, series, validateSemanticQuery, validateResultSet };');
+          const res = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm" });
+          if (!res.success) process.exit(2);
+          const code = await res.outputs[0].text();
+          for (const forbidden of ["bun:sqlite", "better-sqlite3", "@libsql/client", "drizzle-orm", "node:"]) {
+            if (code.includes(forbidden)) { console.error("FORBIDDEN:", forbidden); process.exit(3); }
+          }
+          if (!code.includes("chartPivot") || !code.includes("tablePivot")) process.exit(4);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+        `,
+      ],
+      { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(probe.exitCode).toBe(0);
   });
 });

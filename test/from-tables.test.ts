@@ -330,6 +330,7 @@ describe("fromTables dynamic table builder, hyphenated names, and bounded measur
 
   test("validates overlays pre-compilation and supports empty catalog cleanly", () => {
     const emptySchema = fromTables([]);
+    expect(emptySchema.ir).toEqual({ version: 1, models: {}, views: {} });
     const engine = createEngine({ schema: emptySchema });
     const emptyMeta = engine.meta();
     expect(emptyMeta.version).toBe(1);
@@ -371,6 +372,25 @@ describe("fromTables dynamic table builder, hyphenated names, and bounded measur
           },
         },
       ),
+    ).toThrow(SchemaError);
+    // Primary key column explicitly declared as json/blob is rejected fail-closed
+    expect(() =>
+      fromTables([
+        {
+          name: "bad_pk",
+          columns: [{ name: "id", type: "blob" }],
+        },
+      ]),
+    ).toThrow(SchemaError);
+
+    expect(() =>
+      fromTables([
+        {
+          name: "bad_pk_json",
+          primaryKey: "pk",
+          columns: [{ name: "pk", type: "json" }],
+        },
+      ]),
     ).toThrow(SchemaError);
   });
 });
