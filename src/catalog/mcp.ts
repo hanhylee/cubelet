@@ -27,7 +27,10 @@ export function toMcpTools<TCtx>(
   options: ToMcpToolsOptions = {},
 ): readonly McpToolDefinition[] {
   const prefix = options.prefix ?? "";
-  const modelNames = Object.keys(schema.ir.models);
+  const targetNames = [
+    ...Object.keys(schema.ir.models),
+    ...Object.keys(schema.ir.views ?? {}),
+  ];
   const maxLimit = options.budgets?.maxLimit ?? DEFAULT_BUDGETS.maxLimit;
   const defaultLimit =
     options.budgets?.defaultLimit ?? DEFAULT_BUDGETS.defaultLimit;
@@ -79,7 +82,7 @@ export function toMcpTools<TCtx>(
     {
       name: `${prefix}list_models`,
       description:
-        "List available semantic models, descriptions, grains, relations, and measure/dimension counts.",
+        "List available semantic models and curated views, descriptions, grains, relations, and measure/dimension counts.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -97,8 +100,8 @@ export function toMcpTools<TCtx>(
         properties: {
           model: {
             type: "string",
-            enum: modelNames,
-            description: "Logical semantic model name.",
+            enum: targetNames,
+            description: "Logical semantic model or curated view name.",
           },
         },
       },
@@ -114,7 +117,7 @@ export function toMcpTools<TCtx>(
         properties: {
           model: {
             type: "string",
-            enum: modelNames,
+            enum: targetNames,
           },
           dimensions: {
             type: "array",

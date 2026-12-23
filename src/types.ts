@@ -144,9 +144,22 @@ export interface ModelIR {
   readonly requirePolicy?: boolean;
 }
 
+export interface ViewIR {
+  readonly name: string;
+  readonly model: string;
+  readonly description?: string;
+  readonly dimensions?: readonly string[];
+  readonly measures?: readonly string[];
+  readonly timeDimensions?: readonly string[];
+  readonly defaultFilters?: readonly FilterClause[];
+  readonly maxLimit?: number;
+  readonly requirePolicy?: boolean;
+}
+
 export interface SchemaIR {
   readonly version: 1;
   readonly models: Readonly<Record<string, ModelIR>>;
+  readonly views?: Readonly<Record<string, ViewIR>>;
 }
 
 export const ALLOW_ALL_POLICY: unique symbol = Symbol("cubelet.allowAllPolicy");
@@ -169,6 +182,11 @@ export type ResolveTableHook = (
 
 export interface ModelWithHooks<TCtx = Record<string, unknown>> {
   readonly ir: ModelIR;
+  readonly policy?: PolicyHook<TCtx>;
+}
+
+export interface ViewWithHooks<TCtx = Record<string, unknown>> {
+  readonly ir: ViewIR;
   readonly policy?: PolicyHook<TCtx>;
 }
 
@@ -207,6 +225,8 @@ export interface CompileBudgets {
   readonly maxFilterDepth?: number;
   /** Max relation join hops from base model (default 3). */
   readonly maxJoinHops?: number;
+  /** Optional opt-in ceiling on distinct physical tables & total table scans (unlimited when omitted). */
+  readonly maxTables?: number;
   /** Default row limit when omitted (default 200). */
   readonly defaultLimit?: number;
   /** Hard row limit ceiling (default 1000). */
@@ -222,6 +242,7 @@ export interface ResolvedBudgets {
   readonly maxExprDepth: number;
   readonly maxFilterDepth: number;
   readonly maxJoinHops: number;
+  readonly maxTables?: number;
   readonly defaultLimit: number;
   readonly maxLimit: number;
   readonly inJsonEachThreshold: number;
@@ -239,25 +260,32 @@ export const DEFAULT_BUDGETS: ResolvedBudgets = {
   fanOutPolicy: "pre_aggregate",
 };
 
+export interface CompiledOutputColumn {
+  readonly alias: string;
+  readonly kind: "dimension" | "time_dimension" | "measure";
+  readonly ref: string;
+  readonly valueType: DimensionType | "number";
+  readonly title: string;
+  readonly unit?: string;
+  readonly grain?: TimeGrain;
+  readonly enumLabels?: Readonly<Record<string, string>>;
+}
+
 export interface CompiledQueryMeta {
   readonly model: string;
+  readonly view?: string;
   readonly paramCount: number;
   readonly estimatedExprDepth: number;
   readonly joinsUsed: readonly string[];
   readonly ctesUsed: readonly string[];
+  readonly referencedModels: readonly string[];
+  readonly referencedTables: readonly string[];
+  readonly tableScans: number;
   readonly fanOutStrategy: "none" | "pre_aggregate";
   readonly appliedPolicies: readonly string[];
   readonly limit: number;
   readonly offset: number;
   readonly outputColumns: readonly CompiledOutputColumn[];
-}
-
-export interface CompiledOutputColumn {
-  readonly alias: string;
-  readonly kind: "dimension" | "time_dimension" | "measure";
-  readonly ref: string;
-  readonly unit?: string;
-  readonly grain?: TimeGrain;
 }
 
 export interface CompiledQuery {
@@ -271,4 +299,109 @@ export interface QueryExecutor {
     sql: string,
     params: readonly SqlBinding[],
   ): Promise<TRow[]>;
+}
+
+export type TableColumnType =
+  | "string"
+  | "text"
+  | "number"
+  | "integer"
+  | "real"
+  | "boolean"
+  | "time"
+  | "timestamp"
+  | "json"
+  | "blob";
+
+export interface TableColumnDef {
+  readonly name: string;
+  readonly type: TableColumnType;
+  readonly storage?: TimeStorage;
+  readonly description?: string;
+}
+
+export interface TableDef {
+  readonly name: string;
+  readonly physicalTable?: string;
+  readonly primaryKey?: string;
+  readonly columns: readonly TableColumnDef[];
+}
+
+export interface DimensionOverlay {
+  readonly description?: string;
+  readonly enum?: readonly string[];
+  readonly enumLabels?: Readonly<Record<string, string>>;
+  readonly grains?: readonly TimeGrain[];
+  readonly hidden?: boolean;
+  readonly via?: string;
+}
+
+export interface ModelOverlay {
+  readonly description?: string;
+  readonly grain?: string;
+  readonly dimensions?: Readonly<Record<string, DimensionOverlay>>;
+  readonly measures?: Readonly<Record<string, MeasureIR>>;
+  readonly relations?: Readonly<Record<string, RelationIR>>;
+  readonly defaultFilters?: readonly FilterClause[];
+}
+
+export interface SchemaOverlay {
+  readonly models?: Readonly<Record<string, ModelOverlay>>;
+  readonly views?: Readonly<Record<string, Omit<ViewIR, "name"> | ViewIR>>;
+}
+
+export interface ResultColumnAnnotation {
+  readonly alias: string;
+  readonly kind: "dimension" | "time_dimension" | "measure";
+  readonly ref: string;
+  readonly type: DimensionType | "number";
+  readonly title: string;
+  readonly unit?: string;
+  readonly grain?: TimeGrain;
+  readonly enumLabels?: Readonly<Record<string, string>>;
+}
+
+export interface ResultSetMeta {
+  readonly model: string;
+  readonly view?: string;
+  readonly rowCount: number;
+  readonly limit: number;
+  readonly offset: number;
+  readonly hitLimit: boolean;
+  readonly cached: boolean;
+  readonly lastRefreshTime: string;
+  readonly fanOutStrategy: "none" | "pre_aggregate";
+  readonly referencedModels: readonly string[];
+}
+
+export interface ResultSet<
+  TRow extends Record<string, SqlPrimitive> = Record<string, SqlPrimitive>,
+> {
+  readonly data: readonly TRow[];
+  readonly annotation: Readonly<Record<string, ResultColumnAnnotation>>;
+  readonly columns: readonly ResultColumnAnnotation[];
+  readonly meta: ResultSetMeta;
+}
+
+export interface CacheEntry {
+  readonly result: ResultSet;
+  readonly storedAt: number;
+  readonly expiresAt: number;
+}
+
+export interface CacheAdapter {
+  get(key: string): Promise<CacheEntry | null> | CacheEntry | null;
+  set(
+    key: string,
+    entry: CacheEntry,
+    ttlSeconds: number,
+  ): Promise<void> | void;
+}
+
+export interface ChartSeries {
+  readonly key: string;
+  readonly ref: string;
+  readonly title: string;
+  readonly unit?: string;
+  readonly values: readonly (number | null)[];
 }
