@@ -11,6 +11,7 @@ const entrypoints = [
   "src/drivers/index.ts",
   "src/drizzle/index.ts",
   "src/yaml/index.ts",
+  "src/client/index.ts",
 ].map((p) => resolve(root, p));
 
 const result = await Bun.build({

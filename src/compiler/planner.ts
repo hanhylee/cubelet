@@ -17,11 +17,16 @@ import {
   type SemanticSchema,
   type SqlBinding,
   type TimeGrain,
+  type ViewIR,
 } from "../types.js";
 import {
+  allocateSafeIdent,
   assertSafeIdentifier,
+  assertSafeModelName,
+  formatColumnTitle,
   quoteAlias,
   quoteIdent,
+  quoteTableIdent,
 } from "../utils/identifiers.js";
 import { compileTimeBucket } from "../utils/time.js";
 import {
@@ -61,6 +66,7 @@ export interface CtePlan {
 
 export interface QueryPlan {
   readonly baseModel: ModelIR;
+  readonly viewName?: string;
   readonly basePhysicalTable: string;
   readonly ctes: readonly { sql: string; params: SqlBinding[]; name: string }[];
   readonly joins: readonly {
@@ -78,6 +84,9 @@ export interface QueryPlan {
   readonly offset: number;
   readonly maxExprDepth: number;
   readonly appliedPolicies: readonly string[];
+  readonly referencedModels: readonly string[];
+  readonly referencedTables: readonly string[];
+  readonly tableScans: number;
   readonly fanOutStrategy: "none" | "pre_aggregate";
   readonly outputColumns: readonly CompiledOutputColumn[];
 }
@@ -89,8 +98,56 @@ export function resolvePhysicalTable<TCtx>(
   const resolved = schema.resolveTable
     ? schema.resolveTable(model.name, model.table)
     : model.table;
-  assertSafeIdentifier(resolved, `resolved physical table for model "${model.name}"`);
+  assertSafeModelName(
+    resolved,
+    `resolved physical table for model "${model.name}"`,
+  );
   return resolved;
+}
+
+function evaluateNamedPolicy<TCtx>(
+  schema: SemanticSchema<TCtx>,
+  targetName: string,
+  requirePolicy: boolean,
+  ctx: TCtx | undefined,
+  appliedPolicies: Set<string>,
+): FilterClause[] {
+  const hook = schema.policies[targetName];
+  if (!hook) {
+    if (requirePolicy) {
+      throw new PolicyError(
+        `Model or view "${targetName}" requires a policy hook (requirePolicy: true)`,
+        { model: targetName },
+      );
+    }
+    return [];
+  }
+  if (ctx === undefined) {
+    throw new PolicyError(
+      `Model or view "${targetName}" requires a tenant/security context to execute`,
+      { model: targetName },
+    );
+  }
+  const res = hook(ctx);
+  if (res === ALLOW_ALL_POLICY) {
+    appliedPolicies.add(targetName);
+    return [];
+  }
+  if (res === null || res === undefined) {
+    throw new PolicyError(
+      `Policy for "${targetName}" denied query (returned null/undefined)`,
+      { model: targetName },
+    );
+  }
+  const list = Array.isArray(res) ? res : [res];
+  if (list.length === 0) {
+    throw new PolicyError(
+      `Policy for "${targetName}" denied query (returned empty filter list)`,
+      { model: targetName },
+    );
+  }
+  appliedPolicies.add(targetName);
+  return [...list];
 }
 
 function evaluateModelPolicy<TCtx>(
@@ -99,42 +156,80 @@ function evaluateModelPolicy<TCtx>(
   ctx: TCtx | undefined,
   appliedPolicies: Set<string>,
 ): FilterClause[] {
-  const hook = schema.policies[model.name];
-  if (!hook) {
-    if (model.requirePolicy) {
-      throw new PolicyError(
-        `Model "${model.name}" requires a policy hook (requirePolicy: true)`,
-        { model: model.name },
+  return evaluateNamedPolicy(
+    schema,
+    model.name,
+    Boolean(model.requirePolicy),
+    ctx,
+    appliedPolicies,
+  );
+}
+
+function assertViewFiltersAllowed(
+  clauses: readonly FilterClause[],
+  allowedDims: ReadonlySet<string>,
+  viewName: string,
+): void {
+  for (const clause of clauses) {
+    if ("and" in clause) {
+      assertViewFiltersAllowed(clause.and, allowedDims, viewName);
+    } else if ("or" in clause) {
+      assertViewFiltersAllowed(clause.or, allowedDims, viewName);
+    } else if (!allowedDims.has(clause.field)) {
+      throw new QueryError(
+        `Filter field "${clause.field}" is not exposed by view "${viewName}"`,
+        { view: viewName, field: clause.field },
       );
     }
-    return [];
   }
-  if (ctx === undefined) {
-    throw new PolicyError(
-      `Model "${model.name}" requires a tenant/security context to execute`,
-      { model: model.name },
+}
+
+function validateViewQueryAccess(view: ViewIR, query: SemanticQuery): void {
+  const allowedTimeDims = new Set(view.timeDimensions ?? []);
+  const allowedDims = new Set([...(view.dimensions ?? []), ...allowedTimeDims]);
+  const allowedMeasures = new Set(view.measures ?? []);
+
+  for (const dim of query.dimensions ?? []) {
+    if (!allowedDims.has(dim)) {
+      throw new QueryError(
+        `Dimension "${dim}" is not exposed by view "${view.name}"`,
+        { view: view.name, dimension: dim },
+      );
+    }
+  }
+  if (query.timeDimension !== undefined && !allowedTimeDims.has(query.timeDimension)) {
+    throw new QueryError(
+      `timeDimension "${query.timeDimension}" is not exposed by view "${view.name}"`,
+      { view: view.name, timeDimension: query.timeDimension },
     );
   }
-  const res = hook(ctx);
-  if (res === ALLOW_ALL_POLICY) {
-    appliedPolicies.add(model.name);
-    return [];
+  for (const measure of query.measures ?? []) {
+    if (!allowedMeasures.has(measure)) {
+      throw new QueryError(
+        `Measure "${measure}" is not exposed by view "${view.name}"`,
+        { view: view.name, measure },
+      );
+    }
   }
-  if (res === null || res === undefined) {
-    throw new PolicyError(
-      `Policy for model "${model.name}" denied query (returned null/undefined)`,
-      { model: model.name },
-    );
+  if (query.filters) {
+    assertViewFiltersAllowed(query.filters, allowedDims, view.name);
   }
-  const list = Array.isArray(res) ? res : [res];
-  if (list.length === 0) {
-    throw new PolicyError(
-      `Policy for model "${model.name}" denied query (returned empty filter list)`,
-      { model: model.name },
-    );
+  const bucketedTimeAlias =
+    query.timeDimension && query.timeGrain
+      ? `${query.timeDimension}__${query.timeGrain}`
+      : undefined;
+  for (const s of query.sort ?? []) {
+    if (
+      !allowedDims.has(s.field) &&
+      !allowedMeasures.has(s.field) &&
+      s.field !== bucketedTimeAlias
+    ) {
+      throw new QueryError(
+        `Sort field "${s.field}" is not exposed by view "${view.name}"`,
+        { view: view.name, field: s.field },
+      );
+    }
   }
-  appliedPolicies.add(model.name);
-  return [...list];
 }
 
 export function buildQueryPlan<TCtx>(
@@ -143,13 +238,23 @@ export function buildQueryPlan<TCtx>(
   budgets: ResolvedBudgets,
   ctx?: TCtx,
 ): QueryPlan {
-  const rawBaseModel = schema.ir.models[query.model];
-  if (!rawBaseModel) {
-    throw new QueryError(`Unknown model "${query.model}"`, {
+  let activeView: ViewIR | undefined;
+  let resolvedBaseModel: ModelIR | undefined = schema.ir.models[query.model];
+  if (!resolvedBaseModel) {
+    activeView = schema.ir.views?.[query.model];
+    if (activeView) {
+      resolvedBaseModel = schema.ir.models[activeView.model];
+    }
+  }
+  if (!resolvedBaseModel) {
+    throw new QueryError(`Unknown model or view "${query.model}"`, {
       model: query.model,
     });
   }
-  const baseModel: ModelIR = rawBaseModel;
+  const baseModel: ModelIR = resolvedBaseModel;
+  if (activeView) {
+    validateViewQueryAccess(activeView, query);
+  }
 
   const baseAlias = "m";
   const basePhysicalTable = resolvePhysicalTable(schema, baseModel);
@@ -158,6 +263,8 @@ export function buildQueryPlan<TCtx>(
   const appliedPolicies = new Set<string>();
   const grainJoins = new Map<string, JoinNode>();
   const ctePlans = new Map<string, CtePlan>();
+  const usedCteNames = new Set<string>();
+  const usedCteNamesLower = new Set<string>([basePhysicalTable.toLowerCase()]);
   let joinCounter = 0;
   let maxDepth = 1;
 
@@ -221,13 +328,15 @@ export function buildQueryPlan<TCtx>(
           throw new QueryError(`Relation target "${rel.target}" not found`);
         }
         const alias = `j${joinCounter++}`;
+        const physicalTable = resolvePhysicalTable(schema, targetModel);
+        usedCteNamesLower.add(physicalTable.toLowerCase());
         grainJoins.set(pathKey, {
           pathKey,
           alias,
           parentAlias: currentAlias,
           relation: rel,
           targetModel,
-          physicalTable: resolvePhysicalTable(schema, targetModel),
+          physicalTable,
         });
         currentAlias = alias;
         currentModel = targetModel;
@@ -465,14 +574,41 @@ export function buildQueryPlan<TCtx>(
     const pathKey = relPath.join(".");
     let cte = ctePlans.get(pathKey);
     if (!cte) {
-      const cteName = `_cte_${pathKey.replace(/[^A-Za-z0-9_]/g, "_")}`;
+      const physicalTable = resolvePhysicalTable(schema, targetModel);
+      usedCteNamesLower.add(physicalTable.toLowerCase());
+      const candidate = `_cte_${pathKey.replace(/[^A-Za-z0-9_]/g, "_")}`;
+      let cteName: string;
+      if (
+        candidate.length <= 64 &&
+        !usedCteNamesLower.has(candidate.toLowerCase())
+      ) {
+        cteName = candidate;
+        usedCteNames.add(cteName);
+        usedCteNamesLower.add(cteName.toLowerCase());
+      } else {
+        // Allocate until both exact and case-insensitive SQLite identifier sets are free
+        let attempt = 0;
+        for (;;) {
+          const next = allocateSafeIdent(
+            candidate,
+            attempt === 0 ? pathKey : `${pathKey}#${attempt}`,
+            usedCteNames,
+          );
+          if (!usedCteNamesLower.has(next.toLowerCase())) {
+            cteName = next;
+            usedCteNamesLower.add(cteName.toLowerCase());
+            break;
+          }
+          attempt++;
+        }
+      }
       cte = {
         pathKey,
         cteName,
         parentAlias: parent.alias,
         relation: rel,
         targetModel,
-        physicalTable: resolvePhysicalTable(schema, targetModel),
+        physicalTable,
         items: new Map(),
       };
       ctePlans.set(pathKey, cte);
@@ -506,20 +642,21 @@ export function buildQueryPlan<TCtx>(
 
       let item = cte.items.get(mName);
       if (!item) {
+        const colIdx = cte.items.size;
         if (mDef.type === "avg") {
           item = {
             measureName: mName,
             measure: mDef,
             mode: "avg_pair",
-            colAlias: `${mName}__sum`,
-            cntAlias: `${mName}__cnt`,
+            colAlias: `_m${colIdx}_sum`,
+            cntAlias: `_m${colIdx}_cnt`,
           };
         } else {
           item = {
             measureName: mName,
             measure: mDef,
             mode: "single",
-            colAlias: mName,
+            colAlias: `_m${colIdx}`,
           };
         }
         cte.items.set(mName, item);
@@ -603,7 +740,12 @@ export function buildQueryPlan<TCtx>(
       alias,
       kind: "time_dimension",
       ref: query.timeDimension,
+      valueType: "time",
+      title: formatColumnTitle(alias, grain),
       ...(grain ? { grain } : {}),
+      ...(resolved.dim.enumLabels
+        ? { enumLabels: resolved.dim.enumLabels }
+        : {}),
     });
     outputAliasMap.set(alias, alias);
     outputAliasMap.set(query.timeDimension, alias);
@@ -624,6 +766,11 @@ export function buildQueryPlan<TCtx>(
       alias: dimRef,
       kind: "dimension",
       ref: dimRef,
+      valueType: resolved.dim.type,
+      title: formatColumnTitle(dimRef),
+      ...(resolved.dim.enumLabels
+        ? { enumLabels: resolved.dim.enumLabels }
+        : {}),
     });
     outputAliasMap.set(dimRef, dimRef);
     seenAliases.add(dimRef);
@@ -667,6 +814,8 @@ export function buildQueryPlan<TCtx>(
         alias: measureRef,
         kind: "measure",
         ref: measureRef,
+        valueType: "number",
+        title: formatColumnTitle(measureRef),
         ...(compiled.unit ? { unit: compiled.unit } : {}),
       });
       outputAliasMap.set(measureRef, measureRef);
@@ -710,6 +859,8 @@ export function buildQueryPlan<TCtx>(
           alias: measureRef,
           kind: "measure",
           ref: measureRef,
+          valueType: "number",
+          title: formatColumnTitle(measureRef),
           ...(compiled.unit ? { unit: compiled.unit } : {}),
         });
         outputAliasMap.set(measureRef, measureRef);
@@ -723,6 +874,8 @@ export function buildQueryPlan<TCtx>(
           alias: measureRef,
           kind: "measure",
           ref: measureRef,
+          valueType: "number",
+          title: formatColumnTitle(measureRef),
           ...(compiled.unit ? { unit: compiled.unit } : {}),
         });
         outputAliasMap.set(measureRef, measureRef);
@@ -743,7 +896,16 @@ export function buildQueryPlan<TCtx>(
     ctx,
     appliedPolicies,
   );
-  for (const clause of basePolicyClauses) {
+  const viewPolicyClauses = activeView
+    ? evaluateNamedPolicy(
+        schema,
+        activeView.name,
+        Boolean(activeView.requirePolicy),
+        ctx,
+        appliedPolicies,
+      )
+    : [];
+  for (const clause of [...basePolicyClauses, ...viewPolicyClauses]) {
     const compiled = compileFilterClause(clause, {
       budgets,
       params: whereParams,
@@ -758,6 +920,26 @@ export function buildQueryPlan<TCtx>(
     });
     bumpDepth(compiled.exprDepth);
     whereClauses.push(compiled.sql);
+  }
+
+  // View pinned defaultFilters are ALWAYS applied even when includeDefaultFilters === false
+  if (activeView?.defaultFilters) {
+    for (const clause of activeView.defaultFilters) {
+      const compiled = compileFilterClause(clause, {
+        budgets,
+        params: whereParams,
+        resolveField: (fld) => {
+          const r = resolveDimensionRef(fld);
+          return {
+            sql: `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)}`,
+            type: r.dim.type,
+            depth: 1,
+          };
+        },
+      });
+      bumpDepth(compiled.exprDepth);
+      whereClauses.push(compiled.sql);
+    }
   }
 
   if (includeDefaults && baseModel.defaultFilters) {
@@ -795,6 +977,35 @@ export function buildQueryPlan<TCtx>(
       });
       bumpDepth(compiled.exprDepth);
       whereClauses.push(compiled.sql);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2b. Resolve ORDER BY BEFORE compiling JOINs so unselected joined sort
+  //     dimensions register their grainJoins, RLS policies, and table counts!
+  // -------------------------------------------------------------------------
+  const orderByClauses: string[] = [];
+  if (query.sort) {
+    for (const s of query.sort) {
+      if (s.dir !== "asc" && s.dir !== "desc") {
+        throw new QueryError(`Invalid sort direction "${String(s.dir)}"`);
+      }
+      const dirSql = s.dir.toUpperCase();
+      const outputAlias = outputAliasMap.get(s.field);
+      if (outputAlias) {
+        orderByClauses.push(`${quoteAlias(outputAlias)} ${dirSql}`);
+      } else if (!hasMeasures) {
+        // Non-aggregated detail query may sort by any valid (and view-allowed) dimension
+        const r = resolveDimensionRef(s.field);
+        orderByClauses.push(
+          `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)} ${dirSql}`,
+        );
+      } else {
+        throw new QueryError(
+          `Sort field "${s.field}" must be present in the query's selected dimensions, timeDimension, or measures`,
+          { field: s.field },
+        );
+      }
     }
   }
 
@@ -869,7 +1080,7 @@ export function buildQueryPlan<TCtx>(
 
     const whereSql =
       cteWheres.length > 0 ? ` WHERE ${cteWheres.join(" AND ")}` : "";
-    const cteSql = `${quoteIdent(cte.cteName)} AS (SELECT ${cteSelects.join(", ")} FROM ${quoteIdent(cte.physicalTable)} AS ${quoteIdent(tAlias)}${whereSql} GROUP BY ${joinKeyCol})`;
+    const cteSql = `${quoteIdent(cte.cteName)} AS (SELECT ${cteSelects.join(", ")} FROM ${quoteTableIdent(cte.physicalTable)} AS ${quoteIdent(tAlias)}${whereSql} GROUP BY ${joinKeyCol})`;
     compiledCtes.push({ sql: cteSql, params: cteParams, name: cte.cteName });
   }
 
@@ -899,7 +1110,7 @@ export function buildQueryPlan<TCtx>(
       onClauses.push(compiled.sql);
     }
     compiledJoins.push({
-      sql: `LEFT JOIN ${quoteIdent(j.physicalTable)} AS ${quoteIdent(j.alias)} ON ${onClauses.join(" AND ")}`,
+      sql: `LEFT JOIN ${quoteTableIdent(j.physicalTable)} AS ${quoteIdent(j.alias)} ON ${onClauses.join(" AND ")}`,
       params: joinParams,
       pathKey: j.pathKey,
     });
@@ -914,41 +1125,23 @@ export function buildQueryPlan<TCtx>(
   }
 
   // -------------------------------------------------------------------------
-  // 5. Compile ORDER BY, LIMIT, OFFSET
+  // 5. Validate LIMIT and OFFSET
   // -------------------------------------------------------------------------
-  const orderByClauses: string[] = [];
-  if (query.sort) {
-    for (const s of query.sort) {
-      if (s.dir !== "asc" && s.dir !== "desc") {
-        throw new QueryError(`Invalid sort direction "${String(s.dir)}"`);
-      }
-      const dirSql = s.dir.toUpperCase();
-      const outputAlias = outputAliasMap.get(s.field);
-      if (outputAlias) {
-        orderByClauses.push(`${quoteAlias(outputAlias)} ${dirSql}`);
-      } else if (!hasMeasures) {
-        // Non-aggregated detail query may sort by any valid model dimension
-        const r = resolveDimensionRef(s.field);
-        orderByClauses.push(
-          `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)} ${dirSql}`,
-        );
-      } else {
-        throw new QueryError(
-          `Sort field "${s.field}" must be present in the query's selected dimensions, timeDimension, or measures`,
-          { field: s.field },
-        );
-      }
-    }
-  }
-
-  const limit = query.limit ?? budgets.defaultLimit;
+  const effectiveMaxLimit =
+    activeView?.maxLimit !== undefined
+      ? Math.min(budgets.maxLimit, activeView.maxLimit)
+      : budgets.maxLimit;
+  const limit =
+    query.limit ?? Math.min(budgets.defaultLimit, effectiveMaxLimit);
   if (!Number.isInteger(limit) || limit < 1) {
-    throw new QueryError(`Query limit must be a positive integer, got ${String(limit)}`);
+    throw new QueryError(
+      `Query limit must be a positive integer, got ${String(limit)}`,
+    );
   }
-  if (limit > budgets.maxLimit) {
+  if (limit > effectiveMaxLimit) {
     throw new BudgetError(
-      `Query limit (${limit}) exceeds maxLimit (${budgets.maxLimit})`,
-      { limit, maxLimit: budgets.maxLimit },
+      `Query limit (${limit}) exceeds maxLimit (${effectiveMaxLimit})`,
+      { limit, maxLimit: effectiveMaxLimit },
     );
   }
 
@@ -959,8 +1152,20 @@ export function buildQueryPlan<TCtx>(
     );
   }
 
+  const referencedModelsSet = new Set<string>([baseModel.name]);
+  const referencedTablesSet = new Set<string>([basePhysicalTable]);
+  for (const j of grainJoins.values()) {
+    referencedModelsSet.add(j.targetModel.name);
+    referencedTablesSet.add(j.physicalTable);
+  }
+  for (const cte of ctePlans.values()) {
+    referencedModelsSet.add(cte.targetModel.name);
+    referencedTablesSet.add(cte.physicalTable);
+  }
+
   return {
     baseModel,
+    ...(activeView ? { viewName: activeView.name } : {}),
     basePhysicalTable,
     ctes: compiledCtes,
     joins: compiledJoins,
@@ -974,6 +1179,9 @@ export function buildQueryPlan<TCtx>(
     offset,
     maxExprDepth: maxDepth + whereClauses.length,
     appliedPolicies: [...appliedPolicies],
+    referencedModels: [...referencedModelsSet],
+    referencedTables: [...referencedTablesSet],
+    tableScans: 1 + grainJoins.size + ctePlans.size,
     fanOutStrategy: compiledCtes.length > 0 ? "pre_aggregate" : "none",
     outputColumns,
   };

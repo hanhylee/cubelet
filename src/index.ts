@@ -9,12 +9,16 @@ export {
   TIME_STORAGES,
   type BaseMeasureIR,
   type BaseMeasureType,
+  type CacheAdapter,
+  type CacheEntry,
+  type ChartSeries,
   type CompileBudgets,
   type CompiledOutputColumn,
   type CompiledQuery,
   type CompiledQueryMeta,
   type DerivedMeasureIR,
   type DimensionIR,
+  type DimensionOverlay,
   type DimensionType,
   type DirectDimensionIR,
   type FanOutPolicy,
@@ -25,6 +29,7 @@ export {
   type FilterPredicate,
   type MeasureIR,
   type ModelIR,
+  type ModelOverlay,
   type ModelWithHooks,
   type PolicyHook,
   type PolicyResult,
@@ -34,14 +39,23 @@ export {
   type RelationType,
   type ResolvedBudgets,
   type ResolveTableHook,
+  type ResultColumnAnnotation,
+  type ResultSet,
+  type ResultSetMeta,
   type SchemaIR,
+  type SchemaOverlay,
   type SemanticQuery,
   type SemanticSchema,
   type SortSpec,
   type SqlBinding,
   type SqlPrimitive,
+  type TableColumnDef,
+  type TableColumnType,
+  type TableDef,
   type TimeGrain,
   type TimeStorage,
+  type ViewIR,
+  type ViewWithHooks,
 } from "./types.js";
 
 export {
@@ -57,9 +71,12 @@ export {
 export {
   defineModel,
   defineSchema,
+  defineView,
   type DefineModelInput,
   type DefineSchemaOptions,
+  type DefineViewInput,
   type TypedModel,
+  type TypedView,
 } from "./schema/builder.js";
 
 export {
@@ -67,8 +84,12 @@ export {
   serializeSchema,
   validateModelIR,
   validateSchemaIR,
+  validateViewIR,
   type LoadSchemaOptions,
+  type ValidateSchemaOptions,
 } from "./schema/ir.js";
+
+export { fromTables, type FromTablesOptions } from "./schema/tables.js";
 
 export {
   compileQuery,
@@ -79,13 +100,17 @@ export {
 export {
   describeCatalog,
   describeModel,
+  describeView,
   listModelSummaries,
+  listViewSummaries,
   type CatalogDimension,
   type CatalogMeasure,
   type CatalogModel,
   type CatalogRelation,
   type CatalogSnapshot,
   type CatalogSummaryItem,
+  type CatalogView,
+  type CatalogViewSummaryItem,
   type DescribeCatalogOptions,
 } from "./catalog/describe.js";
 
@@ -96,8 +121,18 @@ export {
 } from "./catalog/mcp.js";
 
 export {
+  buildResultSet,
+  computeQueryCacheKey,
+  createMemoryCache,
+  decodeResultRows,
+  type BuildResultSetOptions,
+  type MemoryCacheOptions,
+} from "./runtime/result-set.js";
+
+export {
   createEngine,
   type CreateEngineOptions,
+  type LoadOptions,
   type QueryResult,
   type SemanticEngine,
 } from "./runtime/engine.js";

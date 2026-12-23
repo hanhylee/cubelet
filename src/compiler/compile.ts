@@ -8,7 +8,7 @@ import {
   type SemanticSchema,
   type SqlBinding,
 } from "../types.js";
-import { quoteAlias, quoteIdent } from "../utils/identifiers.js";
+import { quoteAlias, quoteTableIdent } from "../utils/identifiers.js";
 import { buildQueryPlan } from "./planner.js";
 
 export interface CompileOptions<TCtx = Record<string, unknown>> {
@@ -20,11 +20,22 @@ const D1_HARD_PARAM_CEILING = 100;
 const D1_HARD_EXPR_DEPTH_CEILING = 100;
 
 export function resolveBudgets(overrides?: CompileBudgets): ResolvedBudgets {
+  const maxTables = overrides?.maxTables;
+  if (
+    maxTables !== undefined &&
+    (!Number.isInteger(maxTables) || maxTables < 1)
+  ) {
+    throw new BudgetError(
+      `budgets.maxTables (${String(maxTables)}) must be a positive integer`,
+    );
+  }
+
   const merged: ResolvedBudgets = {
     maxParams: overrides?.maxParams ?? DEFAULT_BUDGETS.maxParams,
     maxExprDepth: overrides?.maxExprDepth ?? DEFAULT_BUDGETS.maxExprDepth,
     maxFilterDepth: overrides?.maxFilterDepth ?? DEFAULT_BUDGETS.maxFilterDepth,
     maxJoinHops: overrides?.maxJoinHops ?? DEFAULT_BUDGETS.maxJoinHops,
+    ...(maxTables !== undefined ? { maxTables } : {}),
     defaultLimit: overrides?.defaultLimit ?? DEFAULT_BUDGETS.defaultLimit,
     maxLimit: overrides?.maxLimit ?? DEFAULT_BUDGETS.maxLimit,
     inJsonEachThreshold:
@@ -61,6 +72,21 @@ export function compileQuery<TCtx = Record<string, unknown>>(
   const budgets = resolveBudgets(options.budgets);
   const plan = buildQueryPlan(schema, query, budgets, options.context);
 
+  if (
+    budgets.maxTables !== undefined &&
+    (plan.referencedTables.length > budgets.maxTables ||
+      plan.tableScans > budgets.maxTables)
+  ) {
+    throw new BudgetError(
+      `Compiled query references ${plan.referencedTables.length} tables (${plan.tableScans} scans), exceeding budgets.maxTables (${budgets.maxTables})`,
+      {
+        referencedTables: plan.referencedTables,
+        tableScans: plan.tableScans,
+        maxTables: budgets.maxTables,
+      },
+    );
+  }
+
   const params: SqlBinding[] = [];
   const clauses: string[] = [];
 
@@ -78,7 +104,7 @@ export function compileQuery<TCtx = Record<string, unknown>>(
     .join(", ");
   clauses.push(`SELECT ${selectSql}`);
   params.push(...plan.selectParams);
-  clauses.push(`FROM ${quoteIdent(plan.basePhysicalTable)} AS "m"`);
+  clauses.push(`FROM ${quoteTableIdent(plan.basePhysicalTable)} AS "m"`);
 
   for (const j of plan.joins) {
     clauses.push(j.sql);
@@ -126,10 +152,14 @@ export function compileQuery<TCtx = Record<string, unknown>>(
     params,
     meta: {
       model: plan.baseModel.name,
+      ...(plan.viewName ? { view: plan.viewName } : {}),
       paramCount: params.length,
       estimatedExprDepth: plan.maxExprDepth,
       joinsUsed: plan.joins.map((j) => j.pathKey),
       ctesUsed: plan.ctes.map((c) => c.name),
+      referencedModels: plan.referencedModels,
+      referencedTables: plan.referencedTables,
+      tableScans: plan.tableScans,
       fanOutStrategy: plan.fanOutStrategy,
       appliedPolicies: plan.appliedPolicies,
       limit: plan.limit,

@@ -81,10 +81,68 @@ const { rows, meta } = await engine.query(
 
 | Import | Purpose | Runtime deps |
 | :--- | :--- | :--- |
-| `cubelet` | Core compiler, TS builder, JSON IR loader, catalog, MCP tools, `createEngine` | `0` |
+| `cubelet` | Core compiler, TS builder, `fromTables`, curated `views`, JSON IR loader, catalog, MCP tools, `createEngine` (`load`/`meta`/`CacheAdapter`) | `0` |
+| `cubelet/client` | Browser-safe `ResultSet` pivot helpers (`tablePivot`, `chartPivot`, `series`) and pure runtime validators (`validateSemanticQuery`, `validateResultSet`) | `0` |
 | `cubelet/drivers` | `bunSqliteDriver`, `d1Driver`, `betterSqlite3Driver`, `libsqlDriver` | `0` |
 | `cubelet/yaml` | `parseYamlSchema()` compiling YAML directly into the canonical JSON IR | `0` |
 | `cubelet/drizzle` | `fromDrizzleTable(table, overrides)` importing Drizzle `sqliteTable` metadata | `0` (optional peer) |
+
+## Dynamic Tables, Curated Views, Public-Safe `ResultSet`, and Caching
+
+For dynamic table inventories, audience-safe views, tenant-isolated caching, and browser-safe chart/table pivoting:
+
+```ts
+import { createEngine, createMemoryCache, fromTables } from "cubelet";
+import { chartPivot, tablePivot } from "cubelet/client";
+import { bunSqliteDriver } from "cubelet/drivers";
+
+const schema = fromTables(
+  [
+    {
+      name: "order-items",
+      physicalTable: "t_a1b2c3d4",
+      columns: [
+        { name: "amount_cents", type: "integer" },
+        { name: "paid", type: "boolean" },
+        { name: "created_at", type: "timestamp" },
+      ],
+    },
+  ],
+  {
+    overlay: {
+      views: {
+        public_sales: {
+          model: "order-items",
+          timeDimensions: ["created_at"],
+          dimensions: ["paid"],
+          measures: ["count", "sum_amount_cents"],
+          defaultFilters: [{ field: "paid", op: "eq", value: true }],
+          maxLimit: 50,
+        },
+      },
+    },
+  },
+);
+
+const engine = createEngine({
+  schema,
+  executor: bunSqliteDriver(db),
+  cache: createMemoryCache(),
+  defaultCacheTtlSeconds: 60,
+  budgets: { maxTables: 4, maxLimit: 200 },
+});
+
+const resultSet = await engine.load({
+  model: "public_sales",
+  timeDimension: "created_at",
+  timeGrain: "week",
+  measures: ["sum_amount_cents"],
+  sort: [{ field: "created_at__week", dir: "asc" }],
+});
+
+const chart = chartPivot(resultSet);
+const table = tablePivot(resultSet);
+```
 
 ## Pure Compilation (Custom Execution / Metered D1 Gateways)
 

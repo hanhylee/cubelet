@@ -10,8 +10,10 @@ import type {
   ResolveTableHook,
   SchemaIR,
   SemanticSchema,
+  ViewIR,
+  ViewWithHooks,
 } from "../types.js";
-import { validateModelIR, validateSchemaIR } from "./ir.js";
+import { validateModelIR, validateSchemaIR, validateViewIR } from "./ir.js";
 
 export interface DefineModelInput<
   TName extends string = string,
@@ -64,7 +66,8 @@ export function defineModel<
   const { policy, ...rawIR } = input;
   const ir = validateModelIR({
     ...rawIR,
-    requirePolicy: rawIR.requirePolicy ?? (policy !== undefined ? true : undefined),
+    requirePolicy:
+      rawIR.requirePolicy ?? (policy !== undefined ? true : undefined),
   });
   return {
     ir: ir as ModelIR & {
@@ -77,20 +80,66 @@ export function defineModel<
   };
 }
 
-export interface DefineSchemaOptions<TCtx = Record<string, unknown>> {
-  readonly models: readonly (ModelWithHooks<TCtx> | ModelIR)[];
-  readonly policies?: Readonly<Record<string, PolicyHook<TCtx>>>;
-  readonly resolveTable?: ResolveTableHook;
+export interface DefineViewInput<
+  TName extends string = string,
+  TCtx = Record<string, unknown>,
+> {
+  readonly name: TName;
+  readonly model: string;
+  readonly description?: string;
+  readonly dimensions?: readonly string[];
+  readonly measures?: readonly string[];
+  readonly timeDimensions?: readonly string[];
+  readonly defaultFilters?: readonly FilterClause[];
+  readonly maxLimit?: number;
+  readonly requirePolicy?: boolean;
+  readonly policy?: PolicyHook<TCtx>;
+}
+
+export interface TypedView<
+  TName extends string = string,
+  TCtx = Record<string, unknown>,
+> extends ViewWithHooks<TCtx> {
+  readonly ir: ViewIR & { readonly name: TName };
 }
 
 /**
- * Compiles one or more models (from `defineModel`, `fromDrizzleTable`, or raw
- * ModelIR) into an immutable, graph-validated SemanticSchema.
+ * Curated audience-safe view builder exposing an allowlisted subset of
+ * dimensions/measures and non-removable pinned filters over a base model.
+ */
+export function defineView<
+  const TName extends string,
+  TCtx = Record<string, unknown>,
+>(input: DefineViewInput<TName, TCtx>): TypedView<TName, TCtx> {
+  const { policy, ...rawIR } = input;
+  const ir = validateViewIR({
+    ...rawIR,
+    requirePolicy:
+      rawIR.requirePolicy ?? (policy !== undefined ? true : undefined),
+  });
+  return {
+    ir: ir as ViewIR & { readonly name: TName },
+    policy,
+  };
+}
+
+export interface DefineSchemaOptions<TCtx = Record<string, unknown>> {
+  readonly models: readonly (ModelWithHooks<TCtx> | ModelIR)[];
+  readonly views?: readonly (ViewWithHooks<TCtx> | ViewIR)[];
+  readonly policies?: Readonly<Record<string, PolicyHook<TCtx>>>;
+  readonly resolveTable?: ResolveTableHook;
+  readonly allowEmpty?: boolean;
+}
+
+/**
+ * Compiles one or more models and optional curated views into an immutable,
+ * graph-validated SemanticSchema.
  */
 export function defineSchema<TCtx = Record<string, unknown>>(
   options: DefineSchemaOptions<TCtx>,
 ): SemanticSchema<TCtx> {
   const modelsMap: Record<string, ModelIR> = {};
+  const viewsMap: Record<string, ViewIR> = {};
   const policies: Record<string, PolicyHook<TCtx>> = {};
 
   for (const entry of options.models) {
@@ -104,21 +153,41 @@ export function defineSchema<TCtx = Record<string, unknown>>(
     }
   }
 
-  if (options.policies) {
-    for (const [modelName, hook] of Object.entries(options.policies)) {
-      if (!modelsMap[modelName]) {
-        throw new SchemaError(
-          `Policy registered for unknown model "${modelName}"`,
-        );
-      }
-      policies[modelName] = hook;
+  for (const entry of options.views ?? []) {
+    const viewIR = "ir" in entry ? entry.ir : validateViewIR(entry);
+    if (viewsMap[viewIR.name]) {
+      throw new SchemaError(`Duplicate view name "${viewIR.name}" in schema`);
+    }
+    if (modelsMap[viewIR.name]) {
+      throw new SchemaError(
+        `View name "${viewIR.name}" collides with model "${viewIR.name}"`,
+      );
+    }
+    viewsMap[viewIR.name] = viewIR;
+    if ("ir" in entry && entry.policy) {
+      policies[viewIR.name] = entry.policy;
     }
   }
 
-  const ir: SchemaIR = validateSchemaIR({
-    version: 1,
-    models: modelsMap,
-  });
+  if (options.policies) {
+    for (const [targetName, hook] of Object.entries(options.policies)) {
+      if (!modelsMap[targetName] && !viewsMap[targetName]) {
+        throw new SchemaError(
+          `Policy registered for unknown model or view "${targetName}"`,
+        );
+      }
+      policies[targetName] = hook;
+    }
+  }
+
+  const ir: SchemaIR = validateSchemaIR(
+    {
+      version: 1,
+      models: modelsMap,
+      ...(Object.keys(viewsMap).length > 0 ? { views: viewsMap } : {}),
+    },
+    { allowEmpty: options.allowEmpty },
+  );
 
   return {
     ir,

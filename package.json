@@ -1,6 +1,6 @@
 {
   "name": "cubelet",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Zero-dependency TypeScript semantic layer and safe SQLite analytical query compiler for AI agents, dashboards, Bun, Cloudflare D1, better-sqlite3, and LibSQL.",
   "license": "MIT",
   "type": "module",
@@ -35,6 +35,10 @@
     "./yaml": {
       "types": "./dist/yaml/index.d.ts",
       "import": "./dist/yaml/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js"
     }
   },
   "files": [

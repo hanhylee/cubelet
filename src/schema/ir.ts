@@ -15,15 +15,23 @@ import {
   type ResolveTableHook,
   type SchemaIR,
   type SemanticSchema,
+  type ViewIR,
 } from "../types.js";
-import { assertSafeIdentifier } from "../utils/identifiers.js";
+import {
+  assertSafeIdentifier,
+  assertSafeModelName,
+} from "../utils/identifiers.js";
 import { validateSchemaGraph } from "./graph.js";
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
-function validateFilterClause(raw: unknown, path: string, depth = 0): FilterClause {
+function validateFilterClause(
+  raw: unknown,
+  path: string,
+  depth = 0,
+): FilterClause {
   if (depth > 8) {
     throw new SchemaError(`Filter nesting exceeds limit at ${path}`);
   }
@@ -51,13 +59,17 @@ function validateFilterClause(raw: unknown, path: string, depth = 0): FilterClau
     };
   }
   if (typeof raw.field !== "string" || raw.field.length === 0) {
-    throw new SchemaError(`Filter at ${path} requires a non-empty "field" string`);
+    throw new SchemaError(
+      `Filter at ${path} requires a non-empty "field" string`,
+    );
   }
   if (
     typeof raw.op !== "string" ||
     !(FILTER_OPERATORS as readonly string[]).includes(raw.op)
   ) {
-    throw new SchemaError(`Filter at ${path} has invalid operator "${String(raw.op)}"`);
+    throw new SchemaError(
+      `Filter at ${path} has invalid operator "${String(raw.op)}"`,
+    );
   }
   return {
     field: raw.field,
@@ -271,7 +283,7 @@ function validateRelation(
       `Relation "${modelName}.${relName}" must be an object`,
     );
   }
-  assertSafeIdentifier(
+  assertSafeModelName(
     raw.target,
     `target model for relation "${modelName}.${relName}"`,
   );
@@ -310,8 +322,8 @@ export function validateModelIR(raw: unknown): ModelIR {
   if (!isRecord(raw)) {
     throw new SchemaError("Model definition must be an object");
   }
-  assertSafeIdentifier(raw.name, "model name");
-  assertSafeIdentifier(raw.table, `table name for model "${raw.name}"`);
+  assertSafeModelName(raw.name, "model name");
+  assertSafeModelName(raw.table, `table name for model "${raw.name}"`);
   assertSafeIdentifier(raw.primaryKey, `primaryKey for model "${raw.name}"`);
 
   if (!isRecord(raw.dimensions)) {
@@ -372,13 +384,118 @@ export function validateModelIR(raw: unknown): ModelIR {
   };
 }
 
-export function validateSchemaIR(raw: unknown): SchemaIR {
+function validateFieldRefList(
+  raw: unknown,
+  label: string,
+): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new SchemaError(`${label} must be an array of field references`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string" || entry.trim().length === 0) {
+      throw new SchemaError(`${label} entries must be non-empty strings`);
+    }
+    const parts = entry.split(".");
+    for (const part of parts) {
+      assertSafeIdentifier(part, `field segment in ${label}`);
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+export function validateViewIR(raw: unknown): ViewIR {
+  if (!isRecord(raw)) {
+    throw new SchemaError("View definition must be an object");
+  }
+  assertSafeModelName(raw.name, "view name");
+  assertSafeModelName(raw.model, `base model for view "${raw.name}"`);
+
+  const dimensions =
+    validateFieldRefList(raw.dimensions, `view "${raw.name}" dimensions`) ?? [];
+  const measures =
+    validateFieldRefList(raw.measures, `view "${raw.name}" measures`) ?? [];
+  const timeDimensions =
+    validateFieldRefList(
+      raw.timeDimensions,
+      `view "${raw.name}" timeDimensions`,
+    ) ?? [];
+
+  if (
+    dimensions.length === 0 &&
+    measures.length === 0 &&
+    timeDimensions.length === 0
+  ) {
+    throw new SchemaError(
+      `View "${raw.name}" must expose at least one dimension, timeDimension, or measure`,
+    );
+  }
+
+  let defaultFilters: FilterClause[] | undefined;
+  if (raw.defaultFilters !== undefined) {
+    if (!Array.isArray(raw.defaultFilters)) {
+      throw new SchemaError(
+        `View "${raw.name}" defaultFilters must be an array`,
+      );
+    }
+    defaultFilters = raw.defaultFilters.map((f, i) =>
+      validateFilterClause(f, `views.${raw.name}.defaultFilters[${i}]`),
+    );
+  }
+
+  let maxLimit: number | undefined;
+  if (raw.maxLimit !== undefined) {
+    if (
+      typeof raw.maxLimit !== "number" ||
+      !Number.isInteger(raw.maxLimit) ||
+      raw.maxLimit < 1
+    ) {
+      throw new SchemaError(
+        `View "${raw.name}" maxLimit must be a positive integer`,
+      );
+    }
+    maxLimit = raw.maxLimit;
+  }
+
+  return {
+    name: raw.name,
+    model: raw.model,
+    ...(typeof raw.description === "string"
+      ? { description: raw.description }
+      : {}),
+    ...(dimensions.length > 0 ? { dimensions } : {}),
+    ...(measures.length > 0 ? { measures } : {}),
+    ...(timeDimensions.length > 0 ? { timeDimensions } : {}),
+    ...(defaultFilters && defaultFilters.length > 0 ? { defaultFilters } : {}),
+    ...(maxLimit !== undefined ? { maxLimit } : {}),
+    ...(typeof raw.requirePolicy === "boolean"
+      ? { requirePolicy: raw.requirePolicy }
+      : {}),
+  };
+}
+
+export interface ValidateSchemaOptions {
+  readonly allowEmpty?: boolean;
+}
+
+export function validateSchemaIR(
+  raw: unknown,
+  options: ValidateSchemaOptions = {},
+): SchemaIR {
   if (!isRecord(raw)) {
     throw new SchemaError("Schema must be an object");
   }
   const version = raw.version ?? 1;
   if (version !== 1) {
-    throw new SchemaError(`Unsupported schema version "${String(version)}"; expected 1`);
+    throw new SchemaError(
+      `Unsupported schema version "${String(version)}"; expected 1`,
+    );
   }
   if (!isRecord(raw.models)) {
     throw new SchemaError('Schema must define a "models" object');
@@ -397,10 +514,48 @@ export function validateSchemaIR(raw: unknown): SchemaIR {
     }
     models[key] = validated;
   }
-  if (Object.keys(models).length === 0) {
+  if (!options.allowEmpty && Object.keys(models).length === 0) {
     throw new SchemaError("Schema must contain at least one model");
   }
-  const ir: SchemaIR = { version: 1, models };
+
+  let views: Record<string, ViewIR> | undefined;
+  if (raw.views !== undefined) {
+    if (!isRecord(raw.views)) {
+      throw new SchemaError('Schema "views" must be an object');
+    }
+    const parsedViews: Record<string, ViewIR> = {};
+    for (const [key, viewRaw] of Object.entries(raw.views)) {
+      const withName =
+        isRecord(viewRaw) && viewRaw.name === undefined
+          ? { ...viewRaw, name: key }
+          : viewRaw;
+      const validated = validateViewIR(withName);
+      if (validated.name !== key) {
+        throw new SchemaError(
+          `View key "${key}" does not match view.name "${validated.name}"`,
+        );
+      }
+      if (models[validated.name]) {
+        throw new SchemaError(
+          `View name "${validated.name}" collides with existing model "${validated.name}"`,
+        );
+      }
+      parsedViews[key] = validated;
+    }
+    if (Object.keys(parsedViews).length > 0) {
+      views = parsedViews;
+    }
+  }
+
+  const ir: SchemaIR = {
+    version: 1,
+    models,
+    ...(views
+      ? { views }
+      : options.allowEmpty && Object.keys(models).length === 0
+        ? { views: {} }
+        : {}),
+  };
   validateSchemaGraph(ir);
   return ir;
 }
@@ -408,12 +563,13 @@ export function validateSchemaIR(raw: unknown): SchemaIR {
 export interface LoadSchemaOptions<TCtx = Record<string, unknown>> {
   readonly policies?: Readonly<Record<string, PolicyHook<TCtx>>>;
   readonly resolveTable?: ResolveTableHook;
+  readonly allowEmpty?: boolean;
 }
 
 /**
  * Loads and validates a canonical JSON IR (or already-parsed object) into an
- * executable SemanticSchema, optionally attaching runtime RLS policies and a
- * logical-to-physical table resolver.
+ * executable SemanticSchema, optionally attaching runtime RLS policies (for
+ * models or curated views) and a logical-to-physical table resolver.
  */
 export function loadSchema<TCtx = Record<string, unknown>>(
   input: string | SchemaIR | Record<string, unknown>,
@@ -431,16 +587,16 @@ export function loadSchema<TCtx = Record<string, unknown>>(
   } else {
     parsed = input;
   }
-  const ir = validateSchemaIR(parsed);
+  const ir = validateSchemaIR(parsed, { allowEmpty: options.allowEmpty });
   const policies: Record<string, PolicyHook<TCtx>> = {};
   if (options.policies) {
-    for (const [modelName, hook] of Object.entries(options.policies)) {
-      if (!ir.models[modelName]) {
+    for (const [targetName, hook] of Object.entries(options.policies)) {
+      if (!ir.models[targetName] && !ir.views?.[targetName]) {
         throw new SchemaError(
-          `Policy registered for unknown model "${modelName}"`,
+          `Policy registered for unknown model or view "${targetName}"`,
         );
       }
-      policies[modelName] = hook;
+      policies[targetName] = hook;
     }
   }
   return {
@@ -450,6 +606,8 @@ export function loadSchema<TCtx = Record<string, unknown>>(
   };
 }
 
-export function serializeSchema(schema: SemanticSchema<never> | SemanticSchema<any>): string {
+export function serializeSchema(
+  schema: SemanticSchema<never> | SemanticSchema<any>,
+): string {
   return JSON.stringify(schema.ir, null, 2);
 }
