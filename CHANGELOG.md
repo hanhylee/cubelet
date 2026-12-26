@@ -2,6 +2,16 @@
 
 All notable changes to `cubelet` are documented in this file.
 
+## [1.0.4] - 2026-12-26
+
+- Enforce `hidden: true` across both the query compiler (`PolicyError` on direct, `via:`, dotted, derived-measure, and view query slots while keeping internal `defaultFilters`, measure filters, and RLS `PolicyHook`s permitted) and catalog (`describeCatalog`, `describeModel`, `describeView`, `listModelSummaries`, `listViewSummaries` strip transitively hidden fields unless `includeHidden: true`).
+- Compile joined target model `defaultFilters` natively into `LEFT JOIN ... ON` clauses and `one_to_many` pre-aggregation CTE `WHERE` clauses, failing closed with `PolicyError` if a joined model's `defaultFilters` traverse another relation or `via:` projection.
+- Add `allowDisableDefaultFilters?: boolean` to `CompileOptions` (default `true`; rejects `includeDefaultFilters: false` with `PolicyError` when `false`).
+- Add monotonic `mergeOverlays(base, override)` helper (`hidden: true` preservation, AND-appended filters, view allowlist narrowing, `Math.min` `maxLimit`, and rejection of view retargeting, filtered-measure replacement, and relation rebinding).
+- Add structured `didYouMean?: readonly string[]` suggestions on `CubeletError` (auto-populated on unknown models, views, dimensions, measures, relations, and operators without leaking hidden fields) and export `suggestIdentifiers()`.
+- Export `resolveDimensionType(schema, modelOrView, fieldRef, options?)` and expose `engine.resolveDimensionType(...)`.
+- Deep-freeze `CompiledQuery` (`sql`, `params`, `meta`, `outputColumns`, and `enumLabels`) so compiled plans are immutable after compilation.
+
 ## [1.0.3] - 2026-12-23
 
 - Add npm package metadata (`repository`, `homepage`, `bugs`, `author`).

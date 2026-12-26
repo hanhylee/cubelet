@@ -4,6 +4,7 @@ import {
   describeView,
   listModelSummaries,
   listViewSummaries,
+  resolveDimensionType,
   type CatalogModel,
   type CatalogSnapshot,
   type CatalogSummaryItem,
@@ -23,6 +24,7 @@ import type {
   CompileBudgets,
   CompiledQuery,
   CompiledQueryMeta,
+  DimensionType,
   QueryExecutor,
   ResultSet,
   SemanticQuery,
@@ -30,6 +32,7 @@ import type {
   SqlBinding,
   SqlPrimitive,
 } from "../types.js";
+import { suggestIdentifiers } from "../utils/suggest.js";
 import { buildResultSet, computeQueryCacheKey } from "./result-set.js";
 
 export interface CreateEngineOptions<TCtx = Record<string, unknown>> {
@@ -70,10 +73,25 @@ export interface SemanticEngine<TCtx = Record<string, unknown>> {
   ): Promise<ResultSet<TRow>>;
   describe(options?: DescribeCatalogOptions): CatalogSnapshot;
   meta(options?: DescribeCatalogOptions): CatalogSnapshot;
-  describeModel(modelName: string): CatalogModel;
-  describeView(viewName: string): CatalogView;
-  listModels(): readonly CatalogSummaryItem[];
-  listViews(): readonly CatalogViewSummaryItem[];
+  describeModel(
+    modelName: string,
+    options?: { readonly includeHidden?: boolean },
+  ): CatalogModel;
+  describeView(
+    viewName: string,
+    options?: { readonly includeHidden?: boolean },
+  ): CatalogView;
+  resolveDimensionType(
+    modelOrView: string,
+    fieldRef: string,
+    options?: { readonly includeHidden?: boolean },
+  ): DimensionType | null;
+  listModels(options?: {
+    readonly includeHidden?: boolean;
+  }): readonly CatalogSummaryItem[];
+  listViews(options?: {
+    readonly includeHidden?: boolean;
+  }): readonly CatalogViewSummaryItem[];
   toMcpTools(options?: ToMcpToolsOptions): readonly McpToolDefinition[];
   handleMcpToolCall(
     toolName: string,
@@ -107,6 +125,9 @@ export function createEngine<TCtx = Record<string, unknown>>(
     compileQuery(config.schema, q, {
       context: options?.context,
       budgets: mergeBudgets(options?.budgets),
+      ...(options?.allowDisableDefaultFilters !== undefined
+        ? { allowDisableDefaultFilters: options.allowDisableDefaultFilters }
+        : {}),
     });
 
   const execute = async <
@@ -204,10 +225,12 @@ export function createEngine<TCtx = Record<string, unknown>>(
     load,
     describe: describeFn,
     meta: describeFn,
-    describeModel: (name) => describeModel(config.schema, name),
-    describeView: (name) => describeView(config.schema, name),
-    listModels: () => listModelSummaries(config.schema),
-    listViews: () => listViewSummaries(config.schema),
+    describeModel: (name, opts) => describeModel(config.schema, name, opts),
+    describeView: (name, opts) => describeView(config.schema, name, opts),
+    resolveDimensionType: (modelOrView, fieldRef, opts) =>
+      resolveDimensionType(config.schema, modelOrView, fieldRef, opts),
+    listModels: (opts) => listModelSummaries(config.schema, opts),
+    listViews: (opts) => listViewSummaries(config.schema, opts),
     toMcpTools: (opts) =>
       toMcpTools(config.schema, {
         prefix: opts?.prefix,
@@ -234,7 +257,14 @@ export function createEngine<TCtx = Record<string, unknown>>(
         if (config.schema.ir.views?.[targetName]) {
           return describeView(config.schema, targetName);
         }
-        throw new QueryError(`Unknown model or view "${targetName}"`);
+        throw new QueryError(
+          `Unknown model or view "${targetName}"`,
+          { model: targetName },
+          suggestIdentifiers(targetName, [
+            ...Object.keys(config.schema.ir.models),
+            ...Object.keys(config.schema.ir.views ?? {}),
+          ]),
+        );
       }
       if (toolName === `${prefix}query_metrics`) {
         const result = await execute(args as unknown as SemanticQuery, options);

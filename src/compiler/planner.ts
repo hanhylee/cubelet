@@ -1,7 +1,11 @@
 import { BudgetError, FanOutError, PolicyError, QueryError } from "../errors.js";
 import {
+  isDimensionHidden,
   isDirectDimension,
+  isMeasureHidden,
   resolveProjectedDimension,
+  visibleDimensionNames,
+  visibleMeasureNames,
 } from "../schema/graph.js";
 import {
   ALLOW_ALL_POLICY,
@@ -13,6 +17,7 @@ import {
   type ModelIR,
   type RelationIR,
   type ResolvedBudgets,
+  type SchemaIR,
   type SemanticQuery,
   type SemanticSchema,
   type SqlBinding,
@@ -28,6 +33,7 @@ import {
   quoteIdent,
   quoteTableIdent,
 } from "../utils/identifiers.js";
+import { suggestIdentifiers } from "../utils/suggest.js";
 import { compileTimeBucket } from "../utils/time.js";
 import {
   checkExprDepth,
@@ -168,39 +174,61 @@ function evaluateModelPolicy<TCtx>(
 function assertViewFiltersAllowed(
   clauses: readonly FilterClause[],
   allowedDims: ReadonlySet<string>,
+  visibleDims: readonly string[],
   viewName: string,
 ): void {
   for (const clause of clauses) {
     if ("and" in clause) {
-      assertViewFiltersAllowed(clause.and, allowedDims, viewName);
+      assertViewFiltersAllowed(clause.and, allowedDims, visibleDims, viewName);
     } else if ("or" in clause) {
-      assertViewFiltersAllowed(clause.or, allowedDims, viewName);
+      assertViewFiltersAllowed(clause.or, allowedDims, visibleDims, viewName);
     } else if (!allowedDims.has(clause.field)) {
       throw new QueryError(
         `Filter field "${clause.field}" is not exposed by view "${viewName}"`,
         { view: viewName, field: clause.field },
+        suggestIdentifiers(clause.field, visibleDims),
       );
     }
   }
 }
 
-function validateViewQueryAccess(view: ViewIR, query: SemanticQuery): void {
+function validateViewQueryAccess(
+  ir: SchemaIR,
+  baseModel: ModelIR,
+  view: ViewIR,
+  query: SemanticQuery,
+): void {
   const allowedTimeDims = new Set(view.timeDimensions ?? []);
   const allowedDims = new Set([...(view.dimensions ?? []), ...allowedTimeDims]);
   const allowedMeasures = new Set(view.measures ?? []);
+
+  const visibleTimeDims = (view.timeDimensions ?? []).filter(
+    (d) => !isDimensionHidden(ir, baseModel, d),
+  );
+  const visibleDims = [...allowedDims].filter(
+    (d) => !isDimensionHidden(ir, baseModel, d),
+  );
+  const visibleMeasures = (view.measures ?? []).filter(
+    (m) => !isMeasureHidden(ir, baseModel, m),
+  );
 
   for (const dim of query.dimensions ?? []) {
     if (!allowedDims.has(dim)) {
       throw new QueryError(
         `Dimension "${dim}" is not exposed by view "${view.name}"`,
         { view: view.name, dimension: dim },
+        suggestIdentifiers(dim, visibleDims),
       );
     }
   }
-  if (query.timeDimension !== undefined && !allowedTimeDims.has(query.timeDimension)) {
+  if (
+    query.timeDimension !== undefined &&
+    !allowedTimeDims.has(query.timeDimension)
+  ) {
     throw new QueryError(
       `timeDimension "${query.timeDimension}" is not exposed by view "${view.name}"`,
       { view: view.name, timeDimension: query.timeDimension },
+      suggestIdentifiers(query.timeDimension, visibleTimeDims),
     );
   }
   for (const measure of query.measures ?? []) {
@@ -208,16 +236,22 @@ function validateViewQueryAccess(view: ViewIR, query: SemanticQuery): void {
       throw new QueryError(
         `Measure "${measure}" is not exposed by view "${view.name}"`,
         { view: view.name, measure },
+        suggestIdentifiers(measure, visibleMeasures),
       );
     }
   }
   if (query.filters) {
-    assertViewFiltersAllowed(query.filters, allowedDims, view.name);
+    assertViewFiltersAllowed(query.filters, allowedDims, visibleDims, view.name);
   }
   const bucketedTimeAlias =
     query.timeDimension && query.timeGrain
       ? `${query.timeDimension}__${query.timeGrain}`
       : undefined;
+  const visibleSortFields = [
+    ...visibleDims,
+    ...visibleMeasures,
+    ...(bucketedTimeAlias ? [bucketedTimeAlias] : []),
+  ];
   for (const s of query.sort ?? []) {
     if (
       !allowedDims.has(s.field) &&
@@ -227,6 +261,7 @@ function validateViewQueryAccess(view: ViewIR, query: SemanticQuery): void {
       throw new QueryError(
         `Sort field "${s.field}" is not exposed by view "${view.name}"`,
         { view: view.name, field: s.field },
+        suggestIdentifiers(s.field, visibleSortFields),
       );
     }
   }
@@ -237,7 +272,18 @@ export function buildQueryPlan<TCtx>(
   query: SemanticQuery,
   budgets: ResolvedBudgets,
   ctx?: TCtx,
+  options: { readonly allowDisableDefaultFilters?: boolean } = {},
 ): QueryPlan {
+  if (
+    query.includeDefaultFilters === false &&
+    options.allowDisableDefaultFilters === false
+  ) {
+    throw new PolicyError(
+      `Disabling defaultFilters (includeDefaultFilters: false) is not permitted`,
+      { model: query.model },
+    );
+  }
+
   let activeView: ViewIR | undefined;
   let resolvedBaseModel: ModelIR | undefined = schema.ir.models[query.model];
   if (!resolvedBaseModel) {
@@ -247,13 +293,18 @@ export function buildQueryPlan<TCtx>(
     }
   }
   if (!resolvedBaseModel) {
-    throw new QueryError(`Unknown model or view "${query.model}"`, {
-      model: query.model,
-    });
+    throw new QueryError(
+      `Unknown model or view "${query.model}"`,
+      { model: query.model },
+      suggestIdentifiers(query.model, [
+        ...Object.keys(schema.ir.models),
+        ...Object.keys(schema.ir.views ?? {}),
+      ]),
+    );
   }
   const baseModel: ModelIR = resolvedBaseModel;
   if (activeView) {
-    validateViewQueryAccess(activeView, query);
+    validateViewQueryAccess(schema.ir, baseModel, activeView, query);
   }
 
   const baseAlias = "m";
@@ -308,6 +359,8 @@ export function buildQueryPlan<TCtx>(
       if (!rel) {
         throw new QueryError(
           `Unknown relation "${relName}" on model "${currentModel.name}"`,
+          { model: currentModel.name, relation: relName },
+          suggestIdentifiers(relName, Object.keys(currentModel.relations ?? {})),
         );
       }
       if (rel.type === "one_to_many" && !allowOneToMany) {
@@ -348,17 +401,30 @@ export function buildQueryPlan<TCtx>(
   // Resolve a dimension reference (local, projected via, or dotted path)
   function resolveDimensionRef(
     ref: string,
-    opts: { allowRawBaseColumn?: boolean } = {},
+    opts: { allowRawBaseColumn?: boolean; allowHidden?: boolean } = {},
   ): {
     tableAlias: string;
     model: ModelIR;
     dimName: string;
     dim: DirectDimensionIR;
   } {
+    const assertVisible = (targetModel: ModelIR, dimRef: string) => {
+      if (
+        !opts.allowHidden &&
+        isDimensionHidden(schema.ir, targetModel, dimRef)
+      ) {
+        throw new PolicyError(
+          `Dimension "${ref}" is hidden and cannot be queried`,
+          { model: targetModel.name, dimension: ref },
+        );
+      }
+    };
+
     // 1. Direct or projected local dimension on baseModel
     if (!ref.includes(".")) {
       const local = baseModel.dimensions[ref];
       if (local) {
+        assertVisible(baseModel, ref);
         if (isDirectDimension(local)) {
           return {
             tableAlias: baseAlias,
@@ -367,7 +433,11 @@ export function buildQueryPlan<TCtx>(
             dim: local,
           };
         }
-        const projected = resolveProjectedDimension(schema.ir, baseModel, local.via);
+        const projected = resolveProjectedDimension(
+          schema.ir,
+          baseModel,
+          local.via,
+        );
         const joined = ensureGrainJoinChain(projected.relationPath, false);
         return {
           tableAlias: joined.alias,
@@ -388,6 +458,7 @@ export function buildQueryPlan<TCtx>(
       throw new QueryError(
         `Unknown dimension "${ref}" on model "${baseModel.name}"`,
         { model: baseModel.name, dimension: ref },
+        suggestIdentifiers(ref, visibleDimensionNames(schema.ir, baseModel)),
       );
     }
 
@@ -400,9 +471,14 @@ export function buildQueryPlan<TCtx>(
     if (!targetDim) {
       throw new QueryError(
         `Unknown dimension "${dimName}" on joined model "${joined.model.name}" (via "${ref}")`,
-        { ref, model: joined.model.name },
+        { ref, model: joined.model.name, dimension: dimName },
+        suggestIdentifiers(
+          dimName,
+          visibleDimensionNames(schema.ir, joined.model),
+        ),
       );
     }
+    assertVisible(joined.model, dimName);
     if (isDirectDimension(targetDim)) {
       return {
         tableAlias: joined.alias,
@@ -411,7 +487,11 @@ export function buildQueryPlan<TCtx>(
         dim: targetDim,
       };
     }
-    const nested = resolveProjectedDimension(schema.ir, joined.model, targetDim.via);
+    const nested = resolveProjectedDimension(
+      schema.ir,
+      joined.model,
+      targetDim.via,
+    );
     const fullJoined = ensureGrainJoinChain(
       [...relPath, ...nested.relationPath],
       false,
@@ -436,6 +516,7 @@ export function buildQueryPlan<TCtx>(
       if (!isDirectDimension(dim)) {
         throw new QueryError(
           `Filter field "${field}" inside "${model.name}" cannot traverse projected relation "${dim.via}"`,
+          { model: model.name, field, via: dim.via },
         );
       }
       return {
@@ -454,7 +535,41 @@ export function buildQueryPlan<TCtx>(
     throw new QueryError(
       `Unknown dimension "${field}" on model "${model.name}"`,
       { model: model.name, field },
+      suggestIdentifiers(field, visibleDimensionNames(schema.ir, model)),
     );
+  }
+
+  // Fail-closed resolver for defaultFilters evaluated inside a joined model's ON or CTE WHERE scope
+  function resolveJoinedDefaultFilterField(
+    model: ModelIR,
+    alias: string,
+    field: string,
+  ): ResolvedFieldExpr {
+    if (field.includes(".")) {
+      throw new PolicyError(
+        `Cannot join model "${model.name}" because its defaultFilters reference related field "${field}"`,
+        { model: model.name, field },
+      );
+    }
+    const dim = model.dimensions[field];
+    if (!dim) {
+      throw new QueryError(
+        `Unknown dimension "${field}" in defaultFilters of model "${model.name}"`,
+        { model: model.name, field },
+        suggestIdentifiers(field, visibleDimensionNames(schema.ir, model)),
+      );
+    }
+    if (!isDirectDimension(dim)) {
+      throw new PolicyError(
+        `Cannot join model "${model.name}" because its defaultFilters reference projected dimension "${field}" (via "${dim.via}")`,
+        { model: model.name, field, via: dim.via },
+      );
+    }
+    return {
+      sql: `${quoteIdent(alias)}.${quoteIdent(dim.column)}`,
+      type: dim.type,
+      depth: 1,
+    };
   }
 
   // Compile a base measure SQL expression on a given table alias
@@ -557,6 +672,11 @@ export function buildQueryPlan<TCtx>(
     if (!rel) {
       throw new QueryError(
         `Unknown relation "${lastRelName}" on model "${parent.model.name}"`,
+        { model: parent.model.name, relation: lastRelName },
+        suggestIdentifiers(
+          lastRelName,
+          Object.keys(parent.model.relations ?? {}),
+        ),
       );
     }
     const targetModel = schema.ir.models[rel.target];
@@ -568,6 +688,20 @@ export function buildQueryPlan<TCtx>(
     if (!measure) {
       throw new QueryError(
         `Unknown measure "${measureName}" on model "${targetModel.name}"`,
+        { model: targetModel.name, measure: measureName },
+        suggestIdentifiers(
+          measureName,
+          visibleMeasureNames(schema.ir, targetModel),
+        ),
+      );
+    }
+    if (isMeasureHidden(schema.ir, targetModel, measureName)) {
+      throw new PolicyError(
+        `Measure "${relPath.join(".")}.${measureName}" is hidden and cannot be queried`,
+        {
+          model: targetModel.name,
+          measure: `${relPath.join(".")}.${measureName}`,
+        },
       );
     }
 
@@ -782,18 +916,26 @@ export function buildQueryPlan<TCtx>(
     model: ModelIR,
     alias: string,
     mName: string,
+    enforceHidden = true,
   ): { sql: string; depth: number; unit?: string } => {
     const mDef = model.measures[mName];
     if (!mDef) {
-      throw new QueryError(`Unknown measure "${mName}" on model "${model.name}"`, {
-        model: model.name,
-        measure: mName,
-      });
+      throw new QueryError(
+        `Unknown measure "${mName}" on model "${model.name}"`,
+        { model: model.name, measure: mName },
+        suggestIdentifiers(mName, visibleMeasureNames(schema.ir, model)),
+      );
+    }
+    if (enforceHidden && isMeasureHidden(schema.ir, model, mName)) {
+      throw new PolicyError(
+        `Measure "${mName}" on model "${model.name}" is hidden and cannot be queried`,
+        { model: model.name, measure: mName },
+      );
     }
     if (mDef.type === "derived") {
       const compiled = compileDerivedExpression(
         mDef.expr,
-        (ref) => compileModelMeasure(model, alias, ref),
+        (ref) => compileModelMeasure(model, alias, ref, enforceHidden),
         budgets,
       );
       return { sql: compiled.sql, depth: compiled.depth, unit: mDef.unit };
@@ -834,6 +976,8 @@ export function buildQueryPlan<TCtx>(
         if (!r) {
           throw new QueryError(
             `Unknown relation "${rName}" on model "${cur.name}" (in measure "${measureRef}")`,
+            { model: cur.name, relation: rName, measure: measureRef },
+            suggestIdentifiers(rName, Object.keys(cur.relations ?? {})),
           );
         }
         if (r.type === "one_to_many") {
@@ -910,7 +1054,10 @@ export function buildQueryPlan<TCtx>(
       budgets,
       params: whereParams,
       resolveField: (fld) => {
-        const r = resolveDimensionRef(fld, { allowRawBaseColumn: true });
+        const r = resolveDimensionRef(fld, {
+          allowRawBaseColumn: true,
+          allowHidden: true,
+        });
         return {
           sql: `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)}`,
           type: r.dim.type,
@@ -929,7 +1076,7 @@ export function buildQueryPlan<TCtx>(
         budgets,
         params: whereParams,
         resolveField: (fld) => {
-          const r = resolveDimensionRef(fld);
+          const r = resolveDimensionRef(fld, { allowHidden: true });
           return {
             sql: `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)}`,
             type: r.dim.type,
@@ -948,7 +1095,7 @@ export function buildQueryPlan<TCtx>(
         budgets,
         params: whereParams,
         resolveField: (fld) => {
-          const r = resolveDimensionRef(fld);
+          const r = resolveDimensionRef(fld, { allowHidden: true });
           return {
             sql: `${quoteIdent(r.tableAlias)}.${quoteIdent(r.dim.column)}`,
             type: r.dim.type,
@@ -1004,6 +1151,7 @@ export function buildQueryPlan<TCtx>(
         throw new QueryError(
           `Sort field "${s.field}" must be present in the query's selected dimensions, timeDimension, or measures`,
           { field: s.field },
+          suggestIdentifiers(s.field, [...outputAliasMap.keys()]),
         );
       }
     }
@@ -1071,7 +1219,7 @@ export function buildQueryPlan<TCtx>(
           budgets,
           params: cteParams,
           resolveField: (fld) =>
-            resolveLocalModelField(cte.targetModel, tAlias, fld, false),
+            resolveJoinedDefaultFilterField(cte.targetModel, tAlias, fld),
         });
         bumpDepth(compiled.exprDepth);
         cteWheres.push(compiled.sql);
@@ -1108,6 +1256,18 @@ export function buildQueryPlan<TCtx>(
       });
       bumpDepth(compiled.exprDepth);
       onClauses.push(compiled.sql);
+    }
+    if (includeDefaults && j.targetModel.defaultFilters) {
+      for (const clause of j.targetModel.defaultFilters) {
+        const compiled = compileFilterClause(clause, {
+          budgets,
+          params: joinParams,
+          resolveField: (fld) =>
+            resolveJoinedDefaultFilterField(j.targetModel, j.alias, fld),
+        });
+        bumpDepth(compiled.exprDepth);
+        onClauses.push(compiled.sql);
+      }
     }
     compiledJoins.push({
       sql: `LEFT JOIN ${quoteTableIdent(j.physicalTable)} AS ${quoteIdent(j.alias)} ON ${onClauses.join(" AND ")}`,

@@ -1,12 +1,14 @@
 import { BudgetError, QueryError } from "../errors.js";
-import type {
-  DimensionType,
-  FilterClause,
-  FilterPredicate,
-  ResolvedBudgets,
-  SqlBinding,
-  SqlPrimitive,
+import {
+  FILTER_OPERATORS,
+  type DimensionType,
+  type FilterClause,
+  type FilterPredicate,
+  type ResolvedBudgets,
+  type SqlBinding,
+  type SqlPrimitive,
 } from "../types.js";
+import { suggestIdentifiers } from "../utils/suggest.js";
 
 export interface ResolvedFieldExpr {
   readonly sql: string;
@@ -261,7 +263,12 @@ function compilePredicate(
 
     default: {
       const exhaustive: never = pred.op;
-      throw new QueryError(`Unsupported filter operator "${String(exhaustive)}"`);
+      const op = String(exhaustive);
+      throw new QueryError(
+        `Unsupported filter operator "${op}"`,
+        { field: pred.field, op },
+        suggestIdentifiers(op, FILTER_OPERATORS),
+      );
     }
   }
 }

@@ -18,6 +18,7 @@ import {
   assertSafeIdentifier,
   assertSafeModelName,
 } from "../utils/identifiers.js";
+import { suggestIdentifiers } from "../utils/suggest.js";
 import { defineSchema } from "./builder.js";
 
 export interface FromTablesOptions<TCtx = Record<string, unknown>> {
@@ -81,7 +82,11 @@ function validateOverlayForModel(
 ): void {
   const localCols = colsByTable.get(modelName);
   if (!localCols) {
-    throw new SchemaError(`Unknown overlay model "${modelName}"`);
+    throw new SchemaError(
+      `Unknown overlay model "${modelName}"`,
+      { model: modelName },
+      suggestIdentifiers(modelName, [...colsByTable.keys()]),
+    );
   }
   if (overlay.relations) {
     for (const [relName, rel] of Object.entries(overlay.relations)) {
@@ -89,16 +94,27 @@ function validateOverlayForModel(
       if (!targetCols) {
         throw new SchemaError(
           `Overlay relation "${modelName}.${relName}" targets unknown model "${rel.target}"`,
+          { model: modelName, relation: relName, target: rel.target },
+          suggestIdentifiers(rel.target, [...colsByTable.keys()]),
         );
       }
       if (!localCols.has(rel.on[0])) {
         throw new SchemaError(
           `Overlay relation "${modelName}.${relName}" references unknown or unsupported local column "${rel.on[0]}"`,
+          { model: modelName, relation: relName, column: rel.on[0] },
+          suggestIdentifiers(rel.on[0], [...localCols]),
         );
       }
       if (!targetCols.has(rel.on[1])) {
         throw new SchemaError(
           `Overlay relation "${modelName}.${relName}" references unknown or unsupported target column "${rel.on[1]}" on "${rel.target}"`,
+          {
+            model: modelName,
+            relation: relName,
+            target: rel.target,
+            column: rel.on[1],
+          },
+          suggestIdentifiers(rel.on[1], [...targetCols]),
         );
       }
     }
@@ -109,6 +125,8 @@ function validateOverlayForModel(
         if (!localCols.has(mDef.column)) {
           throw new SchemaError(
             `Overlay measure "${modelName}.${mName}" references unknown or unsupported column "${mDef.column}"`,
+            { model: modelName, measure: mName, column: mDef.column },
+            suggestIdentifiers(mDef.column, [...localCols]),
           );
         }
       }
@@ -159,6 +177,8 @@ function buildModelFromTable(
       if (!existing || !("column" in existing)) {
         throw new SchemaError(
           `Overlay dimension "${table.name}.${dimName}" does not match an existing non-json column`,
+          { model: table.name, dimension: dimName },
+          suggestIdentifiers(dimName, Object.keys(dimensions)),
         );
       }
       dimensions[dimName] = {
