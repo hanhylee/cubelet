@@ -11,13 +11,21 @@ import type {
 type ViewOverlayEntry = Omit<ViewIR, "name"> | ViewIR;
 
 function mergeDimensionOverlay(
+  modelName: string,
+  dimName: string,
   base: DimensionOverlay | undefined,
   override: DimensionOverlay,
 ): DimensionOverlay {
   if (!base) return { ...override };
+  if (override.via !== undefined && base.via !== override.via) {
+    throw new PolicyError(
+      `Overlay cannot rebind dimension "${modelName}.${dimName}" to via "${override.via}"`,
+      { model: modelName, dimension: dimName, via: override.via },
+    );
+  }
   const hidden = base.hidden === true ? true : override.hidden;
   const description = override.description ?? base.description;
-  const via = override.via ?? base.via;
+  const via = base.via;
   if (via !== undefined) {
     return {
       via,
@@ -116,7 +124,7 @@ function mergeModelOverlay(
   const dimensions = mergeRecord(
     base.dimensions,
     override.dimensions,
-    (_k, b, o) => mergeDimensionOverlay(b, o),
+    (k, b, o) => mergeDimensionOverlay(modelName, k, b, o),
   );
   const measures = mergeRecord(base.measures, override.measures, (k, b, o) =>
     mergeMeasureOverlay(modelName, k, b, o),

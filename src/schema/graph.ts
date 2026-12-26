@@ -160,7 +160,7 @@ export function resolveProjectedDimension(
     throw new SchemaError(
       `Projection "${via}" references unknown dimension "${finalDimName}" on model "${current.name}"`,
       { model: current.name, dimension: finalDimName, via },
-      suggestIdentifiers(finalDimName, Object.keys(current.dimensions)),
+      suggestIdentifiers(finalDimName, visibleDimensionNames(ir, current)),
     );
   }
 
@@ -207,7 +207,7 @@ export function resolveDimensionMeta(
       throw new SchemaError(
         `${contextLabel} references unknown dimension "${ref}" on model "${baseModel.name}"`,
         { model: baseModel.name, dimension: ref },
-        suggestIdentifiers(ref, Object.keys(baseModel.dimensions)),
+        suggestIdentifiers(ref, visibleDimensionNames(ir, baseModel)),
       );
     }
     if (isDirectDimension(local)) {
@@ -253,7 +253,7 @@ export function resolveDimensionMeta(
     throw new SchemaError(
       `${contextLabel} references unknown dimension "${dimName}" on model "${current.name}" (in "${ref}")`,
       { model: current.name, dimension: dimName, ref },
-      suggestIdentifiers(dimName, Object.keys(current.dimensions)),
+      suggestIdentifiers(dimName, visibleDimensionNames(ir, current)),
     );
   }
   if (isDirectDimension(dim)) {
@@ -279,7 +279,7 @@ export function resolveMeasureMeta(
       throw new SchemaError(
         `${contextLabel} references unknown measure "${ref}" on model "${baseModel.name}"`,
         { model: baseModel.name, measure: ref },
-        suggestIdentifiers(ref, Object.keys(baseModel.measures)),
+        suggestIdentifiers(ref, visibleMeasureNames(ir, baseModel)),
       );
     }
     return local;
@@ -321,7 +321,7 @@ export function resolveMeasureMeta(
     throw new SchemaError(
       `${contextLabel} references unknown measure "${measureName}" on model "${current.name}" (in "${ref}")`,
       { model: current.name, measure: measureName, ref },
-      suggestIdentifiers(measureName, Object.keys(current.measures)),
+      suggestIdentifiers(measureName, visibleMeasureNames(ir, current)),
     );
   }
   return measure;
@@ -353,6 +353,8 @@ function validateViewGraph(ir: SchemaIR, view: ViewIR): void {
   if (!baseModel) {
     throw new SchemaError(
       `View "${view.name}" references unknown base model "${view.model}"`,
+      { view: view.name, model: view.model },
+      suggestIdentifiers(view.model, Object.keys(ir.models)),
     );
   }
 
@@ -403,6 +405,8 @@ export function validateSchemaGraph(ir: SchemaIR): void {
         if (!ir.models[rel.target]) {
           throw new SchemaError(
             `Relation "${model.name}.${relName}" targets unknown model "${rel.target}"`,
+            { model: model.name, relation: relName, target: rel.target },
+            suggestIdentifiers(rel.target, Object.keys(ir.models)),
           );
         }
       }
@@ -419,7 +423,7 @@ export function validateSchemaGraph(ir: SchemaIR): void {
       }
     }
 
-    validateDerivedMeasuresDag(model);
+    validateDerivedMeasuresDag(ir, model);
   }
 
   if (ir.views) {
@@ -429,7 +433,7 @@ export function validateSchemaGraph(ir: SchemaIR): void {
   }
 }
 
-function validateDerivedMeasuresDag(model: ModelIR): void {
+function validateDerivedMeasuresDag(ir: SchemaIR, model: ModelIR): void {
   const visiting = new Set<string>();
   const visited = new Set<string>();
 
@@ -451,7 +455,7 @@ function validateDerivedMeasuresDag(model: ModelIR): void {
         throw new SchemaError(
           `Derived measure "${model.name}.${name}" references unknown measure "${ref}"`,
           { model: model.name, measure: name, ref },
-          suggestIdentifiers(ref, Object.keys(model.measures)),
+          suggestIdentifiers(ref, visibleMeasureNames(ir, model)),
         );
       }
       visit(ref, target);

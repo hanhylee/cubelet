@@ -15,6 +15,7 @@ import {
   type MeasureIR,
   type ModelIR,
   type RelationType,
+  type SchemaIR,
   type SemanticSchema,
   type TimeGrain,
   type ViewIR,
@@ -103,6 +104,34 @@ export interface DescribeCatalogOptions {
   readonly includeHidden?: boolean;
 }
 
+function filterClauseReferencesHidden(
+  ir: SchemaIR,
+  baseModel: ModelIR,
+  clause: FilterClause,
+): boolean {
+  if ("and" in clause) {
+    return clause.and.some((c) => filterClauseReferencesHidden(ir, baseModel, c));
+  }
+  if ("or" in clause) {
+    return clause.or.some((c) => filterClauseReferencesHidden(ir, baseModel, c));
+  }
+  return isDimensionHidden(ir, baseModel, clause.field);
+}
+
+function visibleDefaultFilters(
+  ir: SchemaIR,
+  baseModel: ModelIR,
+  filters: readonly FilterClause[] | undefined,
+  includeHidden: boolean,
+): readonly FilterClause[] | undefined {
+  if (!filters || filters.length === 0) return undefined;
+  if (includeHidden) return filters;
+  const visible = filters.filter(
+    (clause) => !filterClauseReferencesHidden(ir, baseModel, clause),
+  );
+  return visible.length > 0 ? visible : undefined;
+}
+
 function buildCatalogModel<TCtx>(
   schema: SemanticSchema<TCtx>,
   model: ModelIR,
@@ -166,6 +195,12 @@ function buildCatalogModel<TCtx>(
     }
   }
 
+  const defaultFilters = visibleDefaultFilters(
+    schema.ir,
+    model,
+    model.defaultFilters,
+    includeHidden,
+  );
   return {
     name: model.name,
     ...(model.description ? { description: model.description } : {}),
@@ -177,9 +212,7 @@ function buildCatalogModel<TCtx>(
     dimensions,
     measures,
     relations,
-    ...(model.defaultFilters && model.defaultFilters.length > 0
-      ? { defaultFilters: model.defaultFilters }
-      : {}),
+    ...(defaultFilters ? { defaultFilters } : {}),
   };
 }
 
@@ -243,6 +276,12 @@ function buildCatalogView<TCtx>(
       };
     });
 
+  const defaultFilters = visibleDefaultFilters(
+    schema.ir,
+    baseModel,
+    view.defaultFilters,
+    includeHidden,
+  );
   return {
     name: view.name,
     model: view.model,
@@ -257,9 +296,7 @@ function buildCatalogView<TCtx>(
     timeDimensions,
     measures,
     ...(view.maxLimit !== undefined ? { maxLimit: view.maxLimit } : {}),
-    ...(view.defaultFilters && view.defaultFilters.length > 0
-      ? { defaultFilters: view.defaultFilters }
-      : {}),
+    ...(defaultFilters ? { defaultFilters } : {}),
   };
 }
 

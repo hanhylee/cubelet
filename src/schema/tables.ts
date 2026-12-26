@@ -75,10 +75,21 @@ function buildValidColumns(table: TableDef): Set<string> {
   return valid;
 }
 
+function visibleTableCols(
+  modelName: string,
+  cols: ReadonlySet<string>,
+  fullOverlay: SchemaOverlay | undefined,
+): string[] {
+  const dimPatches = fullOverlay?.models?.[modelName]?.dimensions;
+  if (!dimPatches) return [...cols];
+  return [...cols].filter((c) => dimPatches[c]?.hidden !== true);
+}
+
 function validateOverlayForModel(
   modelName: string,
   overlay: ModelOverlay,
   colsByTable: ReadonlyMap<string, ReadonlySet<string>>,
+  fullOverlay: SchemaOverlay | undefined,
 ): void {
   const localCols = colsByTable.get(modelName);
   if (!localCols) {
@@ -102,7 +113,10 @@ function validateOverlayForModel(
         throw new SchemaError(
           `Overlay relation "${modelName}.${relName}" references unknown or unsupported local column "${rel.on[0]}"`,
           { model: modelName, relation: relName, column: rel.on[0] },
-          suggestIdentifiers(rel.on[0], [...localCols]),
+          suggestIdentifiers(
+            rel.on[0],
+            visibleTableCols(modelName, localCols, fullOverlay),
+          ),
         );
       }
       if (!targetCols.has(rel.on[1])) {
@@ -114,7 +128,10 @@ function validateOverlayForModel(
             target: rel.target,
             column: rel.on[1],
           },
-          suggestIdentifiers(rel.on[1], [...targetCols]),
+          suggestIdentifiers(
+            rel.on[1],
+            visibleTableCols(rel.target, targetCols, fullOverlay),
+          ),
         );
       }
     }
@@ -126,7 +143,10 @@ function validateOverlayForModel(
           throw new SchemaError(
             `Overlay measure "${modelName}.${mName}" references unknown or unsupported column "${mDef.column}"`,
             { model: modelName, measure: mName, column: mDef.column },
-            suggestIdentifiers(mDef.column, [...localCols]),
+            suggestIdentifiers(
+              mDef.column,
+              visibleTableCols(modelName, localCols, fullOverlay),
+            ),
           );
         }
       }
@@ -166,6 +186,13 @@ function buildModelFromTable(
         `overlay dimension "${dimName}" on model "${table.name}"`,
       );
       if (dimPatch.via !== undefined) {
+        const existing = dimensions[dimName];
+        if (existing && "column" in existing) {
+          throw new SchemaError(
+            `Overlay projected dimension "${table.name}.${dimName}" cannot shadow physical column "${dimName}"`,
+            { model: table.name, dimension: dimName, via: dimPatch.via },
+          );
+        }
         dimensions[dimName] = {
           via: dimPatch.via,
           ...(dimPatch.description ? { description: dimPatch.description } : {}),
@@ -175,10 +202,15 @@ function buildModelFromTable(
       }
       const existing = dimensions[dimName];
       if (!existing || !("column" in existing)) {
+        const visibleCandidates = Object.keys(dimensions).filter(
+          (k) =>
+            dimensions[k]?.hidden !== true &&
+            overlay.dimensions?.[k]?.hidden !== true,
+        );
         throw new SchemaError(
           `Overlay dimension "${table.name}.${dimName}" does not match an existing non-json column`,
           { model: table.name, dimension: dimName },
-          suggestIdentifiers(dimName, Object.keys(dimensions)),
+          suggestIdentifiers(dimName, visibleCandidates),
         );
       }
       dimensions[dimName] = {
@@ -228,9 +260,11 @@ function buildModelFromTable(
     measures[countName] = { type: "count" };
   }
 
-  // Auto-generate baseline sum/avg/min/max for every numeric column
+  // Auto-generate baseline sum/avg/min/max for every numeric column.
+  // Aggregates over hidden numeric columns inherit `hidden: true` so grouping by PK cannot leak values.
   const aggs = ["sum", "avg", "min", "max"] as const;
   for (const colName of numericCols) {
+    const colHidden = dimensions[colName]?.hidden === true;
     for (const agg of aggs) {
       const rawBase = `${agg}_${colName}`;
       if (overlayMeasureNames.has(rawBase)) continue;
@@ -239,7 +273,11 @@ function buildModelFromTable(
         `${table.name}:${agg}:${colName}`,
         reservedNames,
       );
-      measures[allocated] = { type: agg, column: colName };
+      measures[allocated] = {
+        type: agg,
+        column: colName,
+        ...(colHidden ? { hidden: true } : {}),
+      };
     }
   }
 
@@ -311,7 +349,7 @@ export function fromTables<TCtx = Record<string, unknown>>(
 
   if (overlay?.models) {
     for (const [modelName, modelOverlay] of Object.entries(overlay.models)) {
-      validateOverlayForModel(modelName, modelOverlay, colsByTable);
+      validateOverlayForModel(modelName, modelOverlay, colsByTable, overlay);
     }
   }
 

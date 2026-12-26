@@ -595,15 +595,12 @@ describe("monotonic mergeOverlays", () => {
       const dims = dimPool.filter(() => nextInt(2) === 0);
       const measures = measurePool.filter(() => nextInt(2) === 0);
       const overrideLimit = 1 + nextInt(200);
-      const useViaOnEmail = nextInt(2) === 0;
 
       const override: SchemaOverlay = {
         models: {
           crm_leads: {
             dimensions: {
-              email: useViaOnEmail
-                ? { via: "org.tier", hidden: false }
-                : { hidden: false, description: `attempt-${i}` },
+              email: { hidden: false, description: `attempt-${i}` },
               org_tier: { hidden: false, description: "patched" },
             },
             measures: {
@@ -692,6 +689,107 @@ describe("monotonic mergeOverlays", () => {
             },
           },
         },
+      }),
+    ).toThrow(PolicyError);
+
+    // Reject rebinding a base direct dimension (or existing via dimension) to a different via path
+    expect(() =>
+      mergeOverlays(baseOverlay, {
+        models: {
+          crm_leads: {
+            dimensions: {
+              email: { via: "org.tier", hidden: false },
+            },
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    expect(() =>
+      mergeOverlays(baseOverlay, {
+        models: {
+          crm_leads: {
+            dimensions: {
+              org_tier: { via: "org.other" },
+            },
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+  });
+
+  test("fromTables hides auto-generated numeric aggregates on hidden columns and blocks via shadowing physical columns", () => {
+    const tables: TableDef[] = [
+      {
+        name: "orgs",
+        columns: [{ name: "tenant", type: "text" }],
+      },
+      {
+        name: "employees",
+        columns: [
+          { name: "org_id", type: "integer" },
+          { name: "tenant", type: "text" },
+          { name: "name", type: "text" },
+          { name: "salary", type: "integer" },
+        ],
+      },
+    ];
+
+    // Shadowing a physical column with via: is rejected so RLS predicates cannot be redirected
+    expect(() =>
+      fromTables(tables, {
+        overlay: {
+          models: {
+            employees: {
+              relations: {
+                org: { target: "orgs", type: "many_to_one", on: ["org_id", "id"] },
+              },
+              dimensions: {
+                tenant: { via: "org.tenant" },
+              },
+            },
+          },
+        },
+      }),
+    ).toThrow(SchemaError);
+
+    // Hidden numeric column salary suppresses/hides auto-generated sum_salary/avg_salary/min_salary/max_salary
+    const schema = fromTables(tables, {
+      overlay: {
+        models: {
+          employees: {
+            dimensions: {
+              tenant: { hidden: true },
+              salary: { hidden: true },
+            },
+            defaultFilters: [{ field: "tenant", op: "eq", value: "acme" }],
+          },
+        },
+      },
+    });
+    const modelCat = describeModel(schema, "employees");
+    expect(modelCat.dimensions.map((d) => d.name).includes("salary")).toBe(
+      false,
+    );
+    expect(modelCat.measures.map((m) => m.name).includes("max_salary")).toBe(
+      false,
+    );
+    expect(modelCat.measures.map((m) => m.name).includes("sum_salary")).toBe(
+      false,
+    );
+    expect(modelCat.defaultFilters).toBeUndefined();
+
+    // includeHidden: true surfaces hidden defaultFilters for admin inspection
+    expect(
+      describeModel(schema, "employees", { includeHidden: true }).defaultFilters,
+    ).toEqual([{ field: "tenant", op: "eq", value: "acme" }]);
+
+    // Attempting to exfiltrate individual salaries via GROUP BY id + max_salary fails closed
+    expect(() =>
+      compileQuery(schema, {
+        model: "employees",
+        dimensions: ["id"],
+        measures: ["max_salary"],
       }),
     ).toThrow(PolicyError);
   });
@@ -824,11 +922,58 @@ describe("didYouMean suggestions, resolveDimensionType, and deeply-frozen Compil
     const badCol = catchCubelet(() =>
       fromTables(tables, {
         overlay: {
+          models: {
+            leads: {
+              dimensions: {
+                score: { hidden: true },
+                scor: { description: "typo probing hidden col" },
+              },
+            },
+          },
+        },
+      }),
+    );
+    expect((badCol.didYouMean ?? []).includes("score")).toBe(false);
+
+    const badVisibleCol = catchCubelet(() =>
+      fromTables(tables, {
+        overlay: {
           models: { leads: { dimensions: { regin: { description: "typo" } } } },
         },
       }),
     );
-    expect(badCol.didYouMean).toContain("region");
+    expect(badVisibleCol.didYouMean).toContain("region");
+
+    // View referencing typo of hidden field does not leak hidden name; unknown view base model suggests models
+    const badViewDim = catchCubelet(() =>
+      defineSchema({
+        models: Object.values(schema.ir.models),
+        views: [
+          defineView({
+            name: "bad_v",
+            model: "orders",
+            dimensions: ["is_interna"],
+          }),
+        ],
+      }),
+    );
+    expect(badViewDim instanceof SchemaError).toBe(true);
+    expect((badViewDim.didYouMean ?? []).includes("is_internal")).toBe(false);
+
+    const badViewModel = catchCubelet(() =>
+      defineSchema({
+        models: Object.values(schema.ir.models),
+        views: [
+          defineView({
+            name: "bad_v2",
+            model: "ordrs",
+            measures: ["count"],
+          }),
+        ],
+      }),
+    );
+    expect(badViewModel instanceof SchemaError).toBe(true);
+    expect(badViewModel.didYouMean).toContain("orders");
   });
 
   test("resolveDimensionType resolves direct, via, dotted, and view dimensions while hiding hidden fields", () => {
