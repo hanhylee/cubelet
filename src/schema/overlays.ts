@@ -10,6 +10,79 @@ import type {
 } from "../types.js";
 
 type ViewOverlayEntry = Omit<ViewIR, "name"> | ViewIR;
+type ModelOverlayMap = Readonly<Record<string, ModelOverlay>> | undefined;
+
+function isFieldHiddenInBase(
+  baseModels: ModelOverlayMap,
+  overrideModels: ModelOverlayMap,
+  startModelName: string,
+  fieldRef: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  let currentName = startModelName;
+  let dimName = fieldRef;
+  if (fieldRef.includes(".")) {
+    const parts = fieldRef.split(".");
+    for (let i = 0; i < parts.length - 1; i++) {
+      const relName = parts[i]!;
+      const rel =
+        baseModels?.[currentName]?.relations?.[relName] ??
+        overrideModels?.[currentName]?.relations?.[relName];
+      if (!rel) return false;
+      currentName = rel.target;
+    }
+    dimName = parts[parts.length - 1]!;
+  }
+  const baseDim = baseModels?.[currentName]?.dimensions?.[dimName];
+  if (baseDim?.hidden === true) return true;
+  const via =
+    baseDim?.via ?? overrideModels?.[currentName]?.dimensions?.[dimName]?.via;
+  if (!via) return false;
+  const key = `${currentName}.${dimName}`;
+  if (seen.has(key)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(key);
+  return isFieldHiddenInBase(
+    baseModels,
+    overrideModels,
+    currentName,
+    via,
+    nextSeen,
+  );
+}
+
+function findHiddenFilterField(
+  clauses: readonly FilterClause[] | undefined,
+  baseModels: ModelOverlayMap,
+  overrideModels: ModelOverlayMap,
+  modelName: string,
+): string | null {
+  if (!clauses || !baseModels) return null;
+  for (const clause of clauses) {
+    if ("and" in clause) {
+      const hit = findHiddenFilterField(
+        clause.and,
+        baseModels,
+        overrideModels,
+        modelName,
+      );
+      if (hit) return hit;
+    } else if ("or" in clause) {
+      const hit = findHiddenFilterField(
+        clause.or,
+        baseModels,
+        overrideModels,
+        modelName,
+      );
+      if (hit) return hit;
+    } else if (
+      isFieldHiddenInBase(baseModels, overrideModels, modelName, clause.field)
+    ) {
+      return clause.field;
+    }
+  }
+  return null;
+}
 
 function mergeDimensionOverlay(
   modelName: string,
@@ -42,33 +115,16 @@ function mergeDimensionOverlay(
   };
 }
 
-function findHiddenFilterField(
-  clauses: readonly FilterClause[] | undefined,
-  baseDimensions: Readonly<Record<string, DimensionOverlay>> | undefined,
-): string | null {
-  if (!clauses || !baseDimensions) return null;
-  for (const clause of clauses) {
-    if ("and" in clause) {
-      const hit = findHiddenFilterField(clause.and, baseDimensions);
-      if (hit) return hit;
-    } else if ("or" in clause) {
-      const hit = findHiddenFilterField(clause.or, baseDimensions);
-      if (hit) return hit;
-    } else if (baseDimensions[clause.field]?.hidden === true) {
-      return clause.field;
-    }
-  }
-  return null;
-}
-
 function mergeMeasureOverlay(
   modelName: string,
   measureName: string,
   base: MeasureIR | undefined,
   override: MeasureIR,
-  baseDimensions: Readonly<Record<string, DimensionOverlay>> | undefined,
+  baseModels: ModelOverlayMap,
+  overrideModels: ModelOverlayMap,
 ): MeasureIR {
   const hidden = base?.hidden === true ? true : override.hidden;
+  const baseDimensions = baseModels?.[modelName]?.dimensions;
   if (override.type !== "derived" && hidden !== true) {
     if (
       override.column !== undefined &&
@@ -88,7 +144,9 @@ function mergeMeasureOverlay(
     }
     const hiddenFilterField = findHiddenFilterField(
       override.filters,
-      baseDimensions,
+      baseModels,
+      overrideModels,
+      modelName,
     );
     if (hiddenFilterField !== null) {
       throw new PolicyError(
@@ -109,7 +167,11 @@ function mergeMeasureOverlay(
       ...(hidden !== undefined ? { hidden } : {}),
     };
   }
-  if (base.type !== "derived" && base.filters?.length && override.type === "derived") {
+  if (
+    base.type !== "derived" &&
+    base.filters?.length &&
+    override.type === "derived"
+  ) {
     throw new PolicyError(
       `Overlay cannot replace filtered base measure "${modelName}.${measureName}" with a derived measure`,
       { model: modelName, measure: measureName },
@@ -168,7 +230,21 @@ function mergeModelOverlay(
   modelName: string,
   base: ModelOverlay | undefined,
   override: ModelOverlay,
+  baseModels: ModelOverlayMap,
+  overrideModels: ModelOverlayMap,
 ): ModelOverlay {
+  const hiddenDefaultField = findHiddenFilterField(
+    override.defaultFilters,
+    baseModels,
+    overrideModels,
+    modelName,
+  );
+  if (hiddenDefaultField !== null) {
+    throw new PolicyError(
+      `Overlay model "${modelName}" defaultFilters cannot filter on hidden dimension "${hiddenDefaultField}"`,
+      { model: modelName, field: hiddenDefaultField },
+    );
+  }
   if (!base) return { ...override };
   const dimensions = mergeRecord(
     base.dimensions,
@@ -176,7 +252,7 @@ function mergeModelOverlay(
     (k, b, o) => mergeDimensionOverlay(modelName, k, b, o),
   );
   const measures = mergeRecord(base.measures, override.measures, (k, b, o) =>
-    mergeMeasureOverlay(modelName, k, b, o, base.dimensions),
+    mergeMeasureOverlay(modelName, k, b, o, baseModels, overrideModels),
   );
   const relations = mergeRecord(base.relations, override.relations, (k, b, o) =>
     mergeRelationOverlay(modelName, k, b, o),
@@ -211,14 +287,29 @@ function mergeViewOverlay(
   viewName: string,
   base: ViewOverlayEntry | undefined,
   override: ViewOverlayEntry,
+  baseModels: ModelOverlayMap,
+  overrideModels: ModelOverlayMap,
 ): ViewOverlayEntry {
-  if (!base) return { ...override };
-  if (override.model !== base.model) {
+  const targetModel = base ? base.model : override.model;
+  if (base && override.model !== base.model) {
     throw new PolicyError(
       `Overlay cannot retarget view "${viewName}" from model "${base.model}" to "${override.model}"`,
       { view: viewName, baseModel: base.model, overrideModel: override.model },
     );
   }
+  const hiddenDefaultField = findHiddenFilterField(
+    override.defaultFilters,
+    baseModels,
+    overrideModels,
+    targetModel,
+  );
+  if (hiddenDefaultField !== null) {
+    throw new PolicyError(
+      `Overlay view "${viewName}" defaultFilters cannot filter on hidden dimension "${hiddenDefaultField}"`,
+      { view: viewName, model: targetModel, field: hiddenDefaultField },
+    );
+  }
+  if (!base) return { ...override };
   const dimensions = narrowAllowlist(base.dimensions, override.dimensions);
   const measures = narrowAllowlist(base.measures, override.measures);
   const timeDimensions = narrowAllowlist(
@@ -260,8 +351,10 @@ function mergeViewOverlay(
  * Monotonically merges a persisted/base SchemaOverlay with an inline/override
  * SchemaOverlay without mutating either input:
  * - Never unhides a dimension or measure marked `hidden: true` in `base`.
+ * - Rejects rebinding base dimensions via `via:`, rebinding base relations, or
+ *   aggregating/filtering on `base`-hidden dimensions in override measures or `defaultFilters`.
  * - AND-appends model `defaultFilters`, view `defaultFilters`, and base-measure `filters`.
- * - Rejects replacing a filtered base measure with a derived measure or rebinding base relations.
+ * - Rejects replacing a filtered base measure with a derived measure.
  * - Narrows view `dimensions`, `measures`, and `timeDimensions` allowlists via set intersection (never widening an omitted allowlist).
  * - Takes `Math.min(base.maxLimit, override.maxLimit)` and preserves `requirePolicy: true`.
  * - Rejects retargeting a view to a different base model with `PolicyError`.
@@ -273,10 +366,10 @@ export function mergeOverlays(
   if (!base) return override;
   if (!override) return base;
   const models = mergeRecord(base.models, override.models, (k, b, o) =>
-    mergeModelOverlay(k, b, o),
+    mergeModelOverlay(k, b, o, base.models, override.models),
   );
   const views = mergeRecord(base.views, override.views, (k, b, o) =>
-    mergeViewOverlay(k, b, o),
+    mergeViewOverlay(k, b, o, base.models, override.models),
   );
   return {
     ...(models ? { models } : {}),

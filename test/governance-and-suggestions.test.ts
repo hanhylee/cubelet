@@ -757,6 +757,77 @@ describe("monotonic mergeOverlays", () => {
         },
       }),
     ).toThrow(PolicyError);
+
+    // Reject override model, existing view, and newly added view defaultFilters probing base-hidden columns (direct, via, dotted)
+    const multiBase: SchemaOverlay = {
+      ...baseOverlay,
+      models: {
+        ...baseOverlay.models,
+        orgs: {
+          dimensions: {
+            secret_code: { hidden: true },
+          },
+        },
+      },
+    };
+    expect(() =>
+      mergeOverlays(multiBase, {
+        models: {
+          crm_leads: {
+            defaultFilters: [{ field: "email", op: "starts_with", value: "ceo@" }],
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    expect(() =>
+      mergeOverlays(multiBase, {
+        models: {
+          crm_leads: {
+            defaultFilters: [{ field: "org.secret_code", op: "eq", value: "X" }],
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    expect(() =>
+      mergeOverlays(multiBase, {
+        views: {
+          public_leads: {
+            model: "crm_leads",
+            defaultFilters: [
+              { and: [{ field: "org_tier", op: "eq", value: "enterprise" }] },
+            ],
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    expect(() =>
+      mergeOverlays(multiBase, {
+        views: {
+          brand_new_oracle_view: {
+            model: "crm_leads",
+            measures: ["count"],
+            defaultFilters: [{ field: "email", op: "starts_with", value: "ceo@" }],
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    // Reject override adding a new relation on a new model to probe a base-hidden column on another model
+    expect(() =>
+      mergeOverlays(multiBase, {
+        models: {
+          notes: {
+            relations: {
+              org: { target: "orgs", type: "many_to_one", on: ["org_id", "id"] },
+            },
+            defaultFilters: [{ field: "org.secret_code", op: "eq", value: "X" }],
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
   });
 
   test("fromTables hides auto-generated numeric aggregates on hidden columns and blocks via shadowing physical columns", () => {
