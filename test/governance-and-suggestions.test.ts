@@ -716,6 +716,47 @@ describe("monotonic mergeOverlays", () => {
         },
       }),
     ).toThrow(PolicyError);
+
+    // Reject exposing new or retargeted measures over base hidden columns (numeric or text)
+    expect(() =>
+      mergeOverlays(baseOverlay, {
+        models: {
+          crm_leads: {
+            measures: {
+              leak_email: { type: "max", column: "email" },
+            },
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    expect(() =>
+      mergeOverlays(baseOverlay, {
+        models: {
+          crm_leads: {
+            measures: {
+              paid_sum: { type: "max", column: "email" },
+            },
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
+
+    // Reject override measure filter-oracle over a base hidden dimension
+    expect(() =>
+      mergeOverlays(baseOverlay, {
+        models: {
+          crm_leads: {
+            measures: {
+              oracle_count: {
+                type: "count",
+                filters: [{ field: "email", op: "starts_with", value: "ceo@" }],
+              },
+            },
+          },
+        },
+      }),
+    ).toThrow(PolicyError);
   });
 
   test("fromTables hides auto-generated numeric aggregates on hidden columns and blocks via shadowing physical columns", () => {

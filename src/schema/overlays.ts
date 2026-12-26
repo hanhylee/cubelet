@@ -1,6 +1,7 @@
 import { PolicyError } from "../errors.js";
 import type {
   DimensionOverlay,
+  FilterClause,
   MeasureIR,
   ModelOverlay,
   RelationIR,
@@ -41,14 +42,62 @@ function mergeDimensionOverlay(
   };
 }
 
+function findHiddenFilterField(
+  clauses: readonly FilterClause[] | undefined,
+  baseDimensions: Readonly<Record<string, DimensionOverlay>> | undefined,
+): string | null {
+  if (!clauses || !baseDimensions) return null;
+  for (const clause of clauses) {
+    if ("and" in clause) {
+      const hit = findHiddenFilterField(clause.and, baseDimensions);
+      if (hit) return hit;
+    } else if ("or" in clause) {
+      const hit = findHiddenFilterField(clause.or, baseDimensions);
+      if (hit) return hit;
+    } else if (baseDimensions[clause.field]?.hidden === true) {
+      return clause.field;
+    }
+  }
+  return null;
+}
+
 function mergeMeasureOverlay(
   modelName: string,
   measureName: string,
   base: MeasureIR | undefined,
   override: MeasureIR,
+  baseDimensions: Readonly<Record<string, DimensionOverlay>> | undefined,
 ): MeasureIR {
+  const hidden = base?.hidden === true ? true : override.hidden;
+  if (override.type !== "derived" && hidden !== true) {
+    if (
+      override.column !== undefined &&
+      baseDimensions?.[override.column]?.hidden === true
+    ) {
+      const baseAuthorizedColumn =
+        base !== undefined &&
+        base.type !== "derived" &&
+        base.hidden !== true &&
+        base.column === override.column;
+      if (!baseAuthorizedColumn) {
+        throw new PolicyError(
+          `Overlay measure "${modelName}.${measureName}" cannot aggregate hidden column "${override.column}"`,
+          { model: modelName, measure: measureName, column: override.column },
+        );
+      }
+    }
+    const hiddenFilterField = findHiddenFilterField(
+      override.filters,
+      baseDimensions,
+    );
+    if (hiddenFilterField !== null) {
+      throw new PolicyError(
+        `Overlay measure "${modelName}.${measureName}" cannot filter on hidden dimension "${hiddenFilterField}"`,
+        { model: modelName, measure: measureName, field: hiddenFilterField },
+      );
+    }
+  }
   if (!base) return { ...override };
-  const hidden = base.hidden === true ? true : override.hidden;
   if (base.type !== "derived" && override.type !== "derived") {
     const filters =
       base.filters?.length || override.filters?.length
@@ -127,7 +176,7 @@ function mergeModelOverlay(
     (k, b, o) => mergeDimensionOverlay(modelName, k, b, o),
   );
   const measures = mergeRecord(base.measures, override.measures, (k, b, o) =>
-    mergeMeasureOverlay(modelName, k, b, o),
+    mergeMeasureOverlay(modelName, k, b, o, base.dimensions),
   );
   const relations = mergeRecord(base.relations, override.relations, (k, b, o) =>
     mergeRelationOverlay(modelName, k, b, o),
