@@ -7,6 +7,7 @@ import type {
   SchemaIR,
   ViewIR,
 } from "../types.js";
+import { suggestIdentifiers } from "../utils/suggest.js";
 
 const DERIVED_IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/g;
 
@@ -22,6 +23,91 @@ export function isDirectDimension(
   dim: ModelIR["dimensions"][string],
 ): dim is DirectDimensionIR {
   return "column" in dim;
+}
+
+/**
+ * Returns true if a dimension reference (local, projected `via:`, or dotted
+ * relation path) is marked `hidden: true` directly or transitively along any
+ * `via:` projection hop.
+ */
+export function isDimensionHidden(
+  ir: SchemaIR,
+  startModel: ModelIR,
+  ref: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  let current = startModel;
+  let dimName = ref;
+  if (ref.includes(".")) {
+    const parts = ref.split(".");
+    for (let i = 0; i < parts.length - 1; i++) {
+      const rel = current.relations?.[parts[i]!];
+      if (!rel) return false;
+      const next = ir.models[rel.target];
+      if (!next) return false;
+      current = next;
+    }
+    dimName = parts[parts.length - 1]!;
+  }
+  const dim = current.dimensions[dimName];
+  if (!dim) return false;
+  if (dim.hidden === true) return true;
+  if (isDirectDimension(dim)) return false;
+  const key = `${current.name}.${dimName}`;
+  if (seen.has(key)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(key);
+  return isDimensionHidden(ir, current, dim.via, nextSeen);
+}
+
+/**
+ * Returns true if a measure reference (local, dotted relation path, or derived
+ * expression) is marked `hidden: true` directly or transitively via any
+ * referenced measure in a derived `expr`.
+ */
+export function isMeasureHidden(
+  ir: SchemaIR,
+  startModel: ModelIR,
+  ref: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  let current = startModel;
+  let measureName = ref;
+  if (ref.includes(".")) {
+    const parts = ref.split(".");
+    for (let i = 0; i < parts.length - 1; i++) {
+      const rel = current.relations?.[parts[i]!];
+      if (!rel) return false;
+      const next = ir.models[rel.target];
+      if (!next) return false;
+      current = next;
+    }
+    measureName = parts[parts.length - 1]!;
+  }
+  const measure = current.measures[measureName];
+  if (!measure) return false;
+  if (measure.hidden === true) return true;
+  if (measure.type !== "derived") return false;
+  const key = `${current.name}.${measureName}`;
+  if (seen.has(key)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(key);
+  for (const dep of extractDerivedRefs(measure.expr)) {
+    if (isMeasureHidden(ir, current, dep, nextSeen)) return true;
+  }
+  return false;
+}
+
+export function visibleDimensionNames(ir: SchemaIR, model: ModelIR): string[] {
+  return Object.keys(model.dimensions).filter(
+    (name) => !isDimensionHidden(ir, model, name),
+  );
+}
+
+export function visibleMeasureNames(ir: SchemaIR, model: ModelIR): string[] {
+  return Object.keys(model.measures).filter(
+    (name) => !isMeasureHidden(ir, model, name),
+  );
 }
 
 export interface ResolvedProjection {
@@ -52,12 +138,16 @@ export function resolveProjectedDimension(
     if (!rel) {
       throw new SchemaError(
         `Projection "${via}" references unknown relation "${relName}" on model "${current.name}"`,
+        { model: current.name, relation: relName, via },
+        suggestIdentifiers(relName, Object.keys(current.relations ?? {})),
       );
     }
     const next = ir.models[rel.target];
     if (!next) {
       throw new SchemaError(
         `Relation "${current.name}.${relName}" targets unknown model "${rel.target}"`,
+        { model: current.name, relation: relName, target: rel.target },
+        suggestIdentifiers(rel.target, Object.keys(ir.models)),
       );
     }
     relPath.push(relName);
@@ -69,6 +159,8 @@ export function resolveProjectedDimension(
   if (!dim) {
     throw new SchemaError(
       `Projection "${via}" references unknown dimension "${finalDimName}" on model "${current.name}"`,
+      { model: current.name, dimension: finalDimName, via },
+      suggestIdentifiers(finalDimName, visibleDimensionNames(ir, current)),
     );
   }
 
@@ -114,6 +206,8 @@ export function resolveDimensionMeta(
     if (!local) {
       throw new SchemaError(
         `${contextLabel} references unknown dimension "${ref}" on model "${baseModel.name}"`,
+        { model: baseModel.name, dimension: ref },
+        suggestIdentifiers(ref, visibleDimensionNames(ir, baseModel)),
       );
     }
     if (isDirectDimension(local)) {
@@ -135,6 +229,8 @@ export function resolveDimensionMeta(
     if (!rel) {
       throw new SchemaError(
         `${contextLabel} references unknown relation "${relName}" on model "${current.name}" (in "${ref}")`,
+        { model: current.name, relation: relName, ref },
+        suggestIdentifiers(relName, Object.keys(current.relations ?? {})),
       );
     }
     if (rel.type === "one_to_many") {
@@ -156,6 +252,8 @@ export function resolveDimensionMeta(
   if (!dim) {
     throw new SchemaError(
       `${contextLabel} references unknown dimension "${dimName}" on model "${current.name}" (in "${ref}")`,
+      { model: current.name, dimension: dimName, ref },
+      suggestIdentifiers(dimName, visibleDimensionNames(ir, current)),
     );
   }
   if (isDirectDimension(dim)) {
@@ -180,6 +278,8 @@ export function resolveMeasureMeta(
     if (!local) {
       throw new SchemaError(
         `${contextLabel} references unknown measure "${ref}" on model "${baseModel.name}"`,
+        { model: baseModel.name, measure: ref },
+        suggestIdentifiers(ref, visibleMeasureNames(ir, baseModel)),
       );
     }
     return local;
@@ -194,6 +294,8 @@ export function resolveMeasureMeta(
     if (!rel) {
       throw new SchemaError(
         `${contextLabel} references unknown relation "${relName}" on model "${current.name}" (in "${ref}")`,
+        { model: current.name, relation: relName, ref },
+        suggestIdentifiers(relName, Object.keys(current.relations ?? {})),
       );
     }
     if (rel.type === "one_to_many") {
@@ -218,6 +320,8 @@ export function resolveMeasureMeta(
   if (!measure) {
     throw new SchemaError(
       `${contextLabel} references unknown measure "${measureName}" on model "${current.name}" (in "${ref}")`,
+      { model: current.name, measure: measureName, ref },
+      suggestIdentifiers(measureName, visibleMeasureNames(ir, current)),
     );
   }
   return measure;
@@ -249,6 +353,8 @@ function validateViewGraph(ir: SchemaIR, view: ViewIR): void {
   if (!baseModel) {
     throw new SchemaError(
       `View "${view.name}" references unknown base model "${view.model}"`,
+      { view: view.name, model: view.model },
+      suggestIdentifiers(view.model, Object.keys(ir.models)),
     );
   }
 
@@ -299,6 +405,8 @@ export function validateSchemaGraph(ir: SchemaIR): void {
         if (!ir.models[rel.target]) {
           throw new SchemaError(
             `Relation "${model.name}.${relName}" targets unknown model "${rel.target}"`,
+            { model: model.name, relation: relName, target: rel.target },
+            suggestIdentifiers(rel.target, Object.keys(ir.models)),
           );
         }
       }
@@ -315,7 +423,7 @@ export function validateSchemaGraph(ir: SchemaIR): void {
       }
     }
 
-    validateDerivedMeasuresDag(model);
+    validateDerivedMeasuresDag(ir, model);
   }
 
   if (ir.views) {
@@ -325,7 +433,7 @@ export function validateSchemaGraph(ir: SchemaIR): void {
   }
 }
 
-function validateDerivedMeasuresDag(model: ModelIR): void {
+function validateDerivedMeasuresDag(ir: SchemaIR, model: ModelIR): void {
   const visiting = new Set<string>();
   const visited = new Set<string>();
 
@@ -346,6 +454,8 @@ function validateDerivedMeasuresDag(model: ModelIR): void {
       if (!target) {
         throw new SchemaError(
           `Derived measure "${model.name}.${name}" references unknown measure "${ref}"`,
+          { model: model.name, measure: name, ref },
+          suggestIdentifiers(ref, visibleMeasureNames(ir, model)),
         );
       }
       visit(ref, target);

@@ -1,6 +1,6 @@
 {
   "name": "cubelet",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Zero-dependency TypeScript semantic layer and safe SQLite analytical query compiler for AI agents, dashboards, Bun, Cloudflare D1, better-sqlite3, and LibSQL.",
   "author": "Han <https://github.com/hanhylee>",
   "license": "MIT",

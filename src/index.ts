@@ -91,6 +91,10 @@ export {
 
 export { fromTables, type FromTablesOptions } from "./schema/tables.js";
 
+export { mergeOverlays } from "./schema/overlays.js";
+
+export { suggestIdentifiers } from "./utils/suggest.js";
+
 export {
   compileQuery,
   resolveBudgets,
@@ -103,6 +107,7 @@ export {
   describeView,
   listModelSummaries,
   listViewSummaries,
+  resolveDimensionType,
   type CatalogDimension,
   type CatalogMeasure,
   type CatalogModel,

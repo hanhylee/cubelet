@@ -14,6 +14,11 @@ import { buildQueryPlan } from "./planner.js";
 export interface CompileOptions<TCtx = Record<string, unknown>> {
   readonly context?: TCtx;
   readonly budgets?: CompileBudgets;
+  /**
+   * When `false`, queries with `includeDefaultFilters: false` fail closed with
+   * `PolicyError`. Defaults to `true` for backward compatibility.
+   */
+  readonly allowDisableDefaultFilters?: boolean;
 }
 
 const D1_HARD_PARAM_CEILING = 100;
@@ -70,7 +75,9 @@ export function compileQuery<TCtx = Record<string, unknown>>(
   options: CompileOptions<TCtx> = {},
 ): CompiledQuery {
   const budgets = resolveBudgets(options.budgets);
-  const plan = buildQueryPlan(schema, query, budgets, options.context);
+  const plan = buildQueryPlan(schema, query, budgets, options.context, {
+    allowDisableDefaultFilters: options.allowDisableDefaultFilters,
+  });
 
   if (
     budgets.maxTables !== undefined &&
@@ -147,24 +154,37 @@ export function compileQuery<TCtx = Record<string, unknown>>(
     );
   }
 
-  return {
+  const frozenParams = Object.freeze([...params]);
+  const frozenOutputColumns = Object.freeze(
+    plan.outputColumns.map((col) =>
+      Object.freeze({
+        ...col,
+        ...(col.enumLabels
+          ? { enumLabels: Object.freeze({ ...col.enumLabels }) }
+          : {}),
+      }),
+    ),
+  );
+  const frozenMeta = Object.freeze({
+    model: plan.baseModel.name,
+    ...(plan.viewName ? { view: plan.viewName } : {}),
+    paramCount: frozenParams.length,
+    estimatedExprDepth: plan.maxExprDepth,
+    joinsUsed: Object.freeze(plan.joins.map((j) => j.pathKey)),
+    ctesUsed: Object.freeze(plan.ctes.map((c) => c.name)),
+    referencedModels: Object.freeze([...plan.referencedModels]),
+    referencedTables: Object.freeze([...plan.referencedTables]),
+    tableScans: plan.tableScans,
+    fanOutStrategy: plan.fanOutStrategy,
+    appliedPolicies: Object.freeze([...plan.appliedPolicies]),
+    limit: plan.limit,
+    offset: plan.offset,
+    outputColumns: frozenOutputColumns,
+  });
+
+  return Object.freeze({
     sql: clauses.join(" "),
-    params,
-    meta: {
-      model: plan.baseModel.name,
-      ...(plan.viewName ? { view: plan.viewName } : {}),
-      paramCount: params.length,
-      estimatedExprDepth: plan.maxExprDepth,
-      joinsUsed: plan.joins.map((j) => j.pathKey),
-      ctesUsed: plan.ctes.map((c) => c.name),
-      referencedModels: plan.referencedModels,
-      referencedTables: plan.referencedTables,
-      tableScans: plan.tableScans,
-      fanOutStrategy: plan.fanOutStrategy,
-      appliedPolicies: plan.appliedPolicies,
-      limit: plan.limit,
-      offset: plan.offset,
-      outputColumns: plan.outputColumns,
-    },
-  };
+    params: frozenParams,
+    meta: frozenMeta,
+  });
 }

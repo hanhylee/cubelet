@@ -26,8 +26,8 @@ Requires Node.js `>=20`, Bun, or Cloudflare Workers/D1. Zero runtime dependencie
 1. **No metric or join drift:** Central declarative definitions for dimensions, measures, derived ratios (`NULLIF`-guarded), time grains, default filters, and relations.
 2. **Fan-out prevention by default:** Querying measures across `one_to_many` relations automatically pre-aggregates the child grain in a `WITH` CTE (including exact weighted `avg`) so parent sums are never multiplied by child rows.
 3. **Cloudflare D1 & SQLite ceilings built in:** Enforces configurable bind-parameter (`<= 80`, hard cap `100`), expression-depth (`<= 64`, hard cap `100`), filter-nesting, join-hop, and row-limit budgets at compile time, automatically compressing large `in`/`not_in` lists into a single `IN (SELECT value FROM json_each(?))` parameter.
-4. **Fail-closed tenant RLS:** Models with a `policy(ctx)` hook inject tenant predicates into the base scan, joined `LEFT JOIN ... ON` clauses, and pre-aggregation CTEs — refusing queries when context is missing or denied.
-5. **Agent & MCP native:** Emits compact catalog JSON (units, enum labels, time grains, relations) and ready-to-mount MCP tool definitions (`list_models`, `describe_model`, `query_metrics`) with a built-in dispatcher.
+4. **Fail-closed tenant RLS & governance:** Models with a `policy(ctx)` hook inject tenant predicates into the base scan, joined `LEFT JOIN ... ON` clauses, and pre-aggregation CTEs — refusing queries when context is missing or denied. `hidden: true` fields are blocked transitively across query slots and catalog snapshots, joined `defaultFilters` are compiled natively into `LEFT JOIN ... ON` and CTE `WHERE`, `allowDisableDefaultFilters: false` locks down `includeDefaultFilters: false`, and `mergeOverlays(base, override)` merges overlays monotonically without weakening governance.
+5. **Agent & MCP native:** Emits compact catalog JSON (units, enum labels, time grains, relations), `resolveDimensionType()`, structured `CubeletError.didYouMean` typo recovery (`suggestIdentifiers()`), and ready-to-mount MCP tool definitions (`list_models`, `describe_model`, `query_metrics`) with a built-in dispatcher.
 6. **Logical-to-physical table mapping:** Pass `resolveTable(logicalName)` when physical SQLite tables use generated/hashed names (e.g. `t_<uuid>`).
 
 ## Quickstart (TypeScript Builder)
@@ -120,7 +120,7 @@ const result = await engine.handleMcpToolCall(
 
 | Import | Purpose | Runtime deps |
 | :--- | :--- | :---: |
-| `cubelet` | Core compiler, TS builder, `fromTables`, curated `views`, JSON IR loader, catalog, MCP tools, `createEngine` (`load`/`meta`/`CacheAdapter`) | `0` |
+| `cubelet` | Core compiler (deep-frozen `CompiledQuery`), TS builder, `fromTables`, monotonic `mergeOverlays`, curated `views`, JSON IR loader, catalog, `resolveDimensionType`, `suggestIdentifiers`, MCP tools, `createEngine` (`load`/`meta`/`CacheAdapter`) | `0` |
 | `cubelet/client` | Browser-safe `ResultSet` pivot helpers (`tablePivot`, `chartPivot`, `series`) and pure runtime validators (`validateSemanticQuery`, `validateResultSet`) | `0` |
 | `cubelet/drivers` | `bunSqliteDriver`, `d1Driver`, `betterSqlite3Driver`, `libsqlDriver` | `0` |
 | `cubelet/yaml` | `parseYamlSchema()` compiling YAML directly into the canonical JSON IR | `0` |
@@ -263,9 +263,24 @@ const schema = loadSchema(jsonIR, {
 
 const { sql, params, meta } = compileQuery(schema, query, {
   context: { orgId: "org_123" },
+  allowDisableDefaultFilters: false,
   budgets: { maxParams: 80, maxExprDepth: 64, maxLimit: 200 },
 });
 ```
+
+## Monotonic Overlay Governance & Typo Recovery
+
+Safely layer an ad-hoc/inline overlay over a persisted base overlay without letting callers unhide fields, drop filters, raise `maxLimit`, widen view allowlists, or retarget views:
+
+```ts
+import { fromTables, mergeOverlays, resolveDimensionType } from "cubelet";
+
+const effectiveOverlay = mergeOverlays(persistedOverlay, inlineOverlay);
+const schema = fromTables(tables, { overlay: effectiveOverlay });
+const dimType = resolveDimensionType(schema, "public_sales", "created_at"); // "time"
+```
+
+Unknown model, view, dimension, measure, relation, and operator errors automatically populate `error.didYouMean` (excluding `hidden: true` identifiers) so agents recover in a single turn.
 
 ## Benchmarks (`bun run bench`)
 
@@ -305,7 +320,7 @@ Package sizes and direct dependency counts measured from `registry.npmjs.org` (`
 git clone https://github.com/hanhylee/cubelet.git
 cd cubelet
 bun run example   # runs in-memory SQLite fan-out + RLS + MCP demo
-bun run verify    # typecheck + 36 tests + ESM build
+bun run verify    # typecheck + full test suite + ESM build
 bun run bench     # reproduces the benchmark table above
 ```
 
